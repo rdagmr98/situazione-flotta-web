@@ -179,6 +179,7 @@ color:var(--t);background:#fff;height:100dvh;display:flex;flex-direction:column;
 .bf .kp div{flex:1;background:var(--z);border:1px solid var(--l);border-radius:.4em;padding:.3em .7em}
 .bf .kp span{display:block;color:var(--m);font-size:.8em}
 .bf .kp b{font-size:1.45em;color:var(--n);font-variant-numeric:tabular-nums}
+.bf .pc{display:inline;font-size:.7em;font-weight:400;color:var(--m);margin-left:.15em}
 .bf .tw{flex:1;overflow:auto;min-height:0;padding:0 .8em}
 .bf table{border-collapse:collapse;width:100%;height:100%;table-layout:fixed;font-size:inherit;font-variant-numeric:tabular-nums}
 .bf th,.bf td{border-bottom:1px solid var(--l);padding:.2em .4em;text-align:center;vertical-align:middle;line-height:1.2;overflow-wrap:anywhere;background:#fff}
@@ -624,6 +625,7 @@ function tavola(fl, z, m, ed) { // PPL di una flotta: z "mese" | "anno", m "AAAA
   const g = S.g, m0 = g.data.slice(0, 7), y = m.slice(0, 4), linee = g.linee.filter((l) => gruppo(l.tipo) === fl);
   const tutti = linee.flatMap((l) => l.aerei.filter(vive).map((a) => [l, a])), [E, T] = conta(tutti.map(([, a]) => a), !ed);
   const vol = (s, k) => S.vol[k] ? S.vol[k].o[s] ?? null : null, hh = (v) => v ? fh(v) : "", som = (xs) => xs.reduce((t, x) => t + (x || 0), 0);
+  const pc = (v, p) => p > 0 && v != null ? ` <small class="pc">${Math.round(v / p * 100)}%</small>` : "";
   const inp = (s, k, v) => `<input type="number" min="0" step="any" inputmode="decimal" data-s="${esc(s)}" data-m="${k}" value="${v == null ? "" : +(v / 60).toFixed(2)}" aria-label="Ore ${esc(s)} ${nMese(k)}">`;
   const cOre = (s, c) => ed && (!c.lav || +(c.dal || "").slice(8) > 1) ? inp(s, c.m, c.ore) : hh(c.ore); // nella lavorazione da un giorno > 1: le ore prima
   const lv = (s) => ed ? ` data-lv="${esc(s)}"` : "", lc = (t, kind) => { const [bg, fg] = colLav(t, kind); return `background:${bg};color:${fg}`; };
@@ -715,7 +717,7 @@ function tavola(fl, z, m, ed) { // PPL di una flotta: z "mese" | "anno", m "AAAA
       : y < y0 ? ["Residuo nell'anno", !hasTotR ? "–" : (totR > 0 ? "+" : "") + fh(totR)]
       : totR < 0 ? ["Differenza", fh(totR)] : ["Da volare nell'anno", hh(totR) || "0:00"];
     const cols = `<col style="width:${ed ? "6.2em" : "7%"}">${"<col>".repeat(12)}<col style="width:6.5%"><col style="width:13%">`;
-    K = [["Programmate nell'anno", hh(totP) || "0:00"], ["Volate nell'anno", totV == null ? "–" : hh(totV)], k3];
+    K = [["Programmate nell'anno", hh(totP) || "0:00"], ["Volate nell'anno", totV == null ? "–" : fh(totV) + pc(totV, totP)], k3];
     const head = `<th class="s">EI</th>${mY.map((k) => `<th class="${k === m0 ? "og" : ""}">${MESI_L[+k.slice(5) - 1].slice(0, 3)}</th>`).join("")}<th>Totale</th><th>Note</th>`;
     const footC = mY.map((k, i) => {
       const og = k === m0;
@@ -778,7 +780,7 @@ function tavola(fl, z, m, ed) { // PPL di una flotta: z "mese" | "anno", m "AAAA
       return {
         s: `<th class="s${ed ? " ed" : ""}" title="${esc(thTitle)}"${ed ? ` data-lv="${esc(d.s)}"` : ` data-d="${esc(d.s)}"`} style="background:${bg};color:${fg}">${esc(d.s)}${ed ? `<button data-lv="${esc(d.s)}">Lavorazioni</button>` : ""}</th>`,
         p: `<td class="p"${d.pTip ? ` title="${esc(d.pTip)}"` : ""}>${cOre(d.s, { ...d.c, ore: d.c.lav ? (d.c.ore ? d.p : null) : (ed ? d.c.ore : d.p) })}</td>`,
-        w: `<td>${fut || d.w == null || (!d.w && !d.p) ? "" : fh(d.w)}</td>`,
+        w: `<td>${fut || d.w == null || (!d.w && !d.p) ? "" : fh(d.w) + pc(d.w, d.p)}</td>`,
         dv: `<td class="dv${d.dv < 0 ? " neg" : ""}">${d.dv == null ? "" : pas ? fh(d.dv) : hh(d.dv)}</td>`,
         rs: `<td class="nw" title="${esc(d.rt)}">${cRes(d.rs)}</td>`,
         lav, lavP, nx, nxP, man, manP,
@@ -808,7 +810,7 @@ function tavola(fl, z, m, ed) { // PPL di una flotta: z "mese" | "anno", m "AAAA
     const pFer = fermi.length ? pannello(fermi, "pf", `<span class="bg" style="color:#b42318">FERMI · ${fermi.length}</span><span class="gs">${gsFermi}</span>`,
       [["s", "EI"], ["p", "Prog."], ["w", "Volate"], ["lav", "Manutenzione nel mese"], ["lavP", "Quando"], ["rs", "Ore residue"], ["nx", "Prossima manutenzione"], ["nxP", "Quando"], ["nt", "Note"]], true) : "";
     tab = `<div class="mp${!volano.length || !fermi.length ? " uno" : ""}">${pVol}${pFer}</div>`;
-    K = [["Programmate", hh(T3[0]) || "0:00"], ["Volate", fut ? "" : fh(T3[1])], [pas ? "Differenza" : "Da volare", pas ? fh(T3[2]) : hh(T3[2]) || "0:00"]];
+    K = [["Programmate", hh(T3[0]) || "0:00"], ["Volate", fut ? "" : fh(T3[1]) + pc(T3[1], T3[0])], [pas ? "Differenza" : "Da volare", pas ? fh(T3[2]) : hh(T3[2]) || "0:00"]];
   }
   const ml = MESI_L[+m.slice(5) - 1], tt = `<div class="tt"><img src="img/${tipo(linee[0].tipo)[0]}.webp" alt=""><h1><span>PPL</span>${esc(fl)}</h1>
     <div><b>${z === "anno" ? "Anno " + y : ml[0] + ml.slice(1).toLowerCase() + " " + y}</b>giornaliera del ${fd(g.data)}${z === "anno" && !ed ? " · ore residue (tra parentesi i mesi chiusi)" : ""}</div></div>
