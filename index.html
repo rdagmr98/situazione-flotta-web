@@ -299,9 +299,19 @@ body.cap .db{padding:14px}
 .cap-sec h2{margin:0 0 10px;font-size:16px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--mu)}
 .cap-disp{background:#fff;border:2px solid var(--line);border-radius:14px;padding:12px;text-align:center;font-size:38px;font-weight:800;font-variant-numeric:tabular-nums;margin-bottom:12px;line-height:1.15}
 .cap-lbl{display:block;font-size:16px;font-weight:700;color:var(--mu);margin:10px 0 6px}
-.cap-g5{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
-.cap-g4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.cap-g2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.cap-wh{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cap-wl{text-align:center;font-size:15px;font-weight:800;letter-spacing:.04em;color:var(--mu);margin-bottom:6px}
+.cap-wbox{position:relative;background:#fff;border:2px solid var(--line);border-radius:14px;overflow:hidden}
+.cap-wbox::before,.cap-wbox::after{content:"";position:absolute;left:0;right:0;height:68px;pointer-events:none;z-index:1}
+.cap-wbox::before{top:0;background:linear-gradient(to bottom,#fff 10%,rgba(255,255,255,0))}
+.cap-wbox::after{bottom:0;background:linear-gradient(to top,#fff 10%,rgba(255,255,255,0))}
+.cap-wcol{height:260px;padding:104px 0;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+.cap-wcol::-webkit-scrollbar{display:none}
+.cap-wi{height:52px;display:flex;align-items:center;justify-content:center;scroll-snap-align:center;font-size:22px;font-weight:600;color:#8c96a8;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none;cursor:pointer}
+.cap-wi.on{font-size:34px;font-weight:800;color:#1d4ed8}
+.cap-wband{position:absolute;left:6px;right:6px;top:104px;height:52px;border:2px solid #3b82f6;background:rgba(59,130,246,.11);border-radius:12px;pointer-events:none;z-index:2}
+body.cap input.cap-winp{position:absolute;left:6px;right:6px;top:104px;width:calc(100% - 12px);height:52px;padding:0 4px;border:2.5px solid #2b5cff;border-radius:12px;background:#fff;color:#1d4ed8;font-size:32px;font-weight:800;line-height:1;text-align:center;font-variant-numeric:tabular-nums;outline:none;z-index:3;box-shadow:0 0 0 3px rgba(43,92,255,.2)}
+.cap-wh-tip{text-align:center;font-size:14px;color:var(--mu);margin-top:8px}
 .cap-k{min-height:56px;border:2px solid var(--line);background:#fff;color:var(--tx);border-radius:12px;font:inherit;font-size:21px;font-weight:700;cursor:pointer;padding:4px}
 .cap-k.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
 .cap-k:disabled{opacity:.4}
@@ -317,8 +327,6 @@ body.cap .db{padding:14px}
 .cap-mot{margin-top:12px;padding:10px 12px;border-radius:12px;background:#fdecec;border:1.5px solid #f5bcbc;color:#8e1b1b;font-size:17px;overflow-wrap:anywhere}
 .cap-av-box{margin-top:14px;padding-top:12px;border-top:2px solid var(--line)}
 .cap-av-box textarea{min-height:96px;font-size:20px}
-.cap-sug{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 12px}
-.cap-sug button{min-height:56px;padding:8px 14px;border:2px solid var(--line);background:#fff;color:var(--tx);border-radius:12px;font:inherit;font-size:17px;font-weight:600;cursor:pointer;text-align:left}
 .cap-act{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
 .cap-save-ko{flex:2 1 200px;min-height:58px;background:var(--ko);border:2px solid var(--ko);color:#fff;border-radius:14px;font:inherit;font-size:19px;font-weight:800;cursor:pointer}
 .cap-save-ko:disabled{opacity:.45}
@@ -1299,19 +1307,23 @@ function renderCap() {
   $("#cap-el").onclick = capElenco;
 }
 function capModale(m) {
-  const d = $("#dlg"), oggiD = giornoIso(), st = capStato(m.s), sugs = suggerimentiAvarie();
+  const d = $("#dlg"), oggiD = giornoIso(), st = capStato(m.s);
   const prev = (S.capolinea.volato && S.capolinea.volato[m.s] && S.capolinea.volato[m.s][oggiD]) || 0;
-  let hh = Math.floor(prev / 60), mm = prev % 60;
-  const oreB = Array.from({ length: 10 }, (_, h) => `<button class="cap-k" type="button" data-h="${h}">${h}</button>`).join("");
-  const minB = Array.from({ length: 12 }, (_, k) => { const v = k * 5; return `<button class="cap-k" type="button" data-m="${v}">${String(v).padStart(2, "0")}</button>`; }).join("");
+  let hh = Math.min(12, Math.max(0, Math.floor(prev / 60))), mm = Math.min(59, Math.max(0, prev % 60));
+  const WH = 52;
+  const vociW = (max, pad) => Array.from({ length: max + 1 }, (_, v) => `<div class="cap-wi" data-v="${v}">${pad ? String(v).padStart(2, "0") : v}</div>`).join("");
   d.innerHTML = `<div class="dh"><img src="${capImg(m.t)}" alt=""><div class="t"><b>${esc(ei(m.s))}</b><div class="sub">${esc(m.t)}</div></div>
     <button class="btn" id="cap-cl" type="button">Chiudi</button></div>
     <div class="db">
       <section class="cap-sec"><h2>Ore volate oggi</h2>
         <div class="cap-disp" id="cap-disp"></div>
-        <span class="cap-lbl">ORE</span><div class="cap-g5">${oreB}</div>
-        <span class="cap-lbl">MINUTI</span><div class="cap-g4">${minB}</div>
-        <div class="cap-g2"><button class="cap-k" type="button" id="cap-m1">−1 min</button><button class="cap-k" type="button" id="cap-p1">+1 min</button></div>
+        <div class="cap-wh">
+          <div><div class="cap-wl">ORE</div>
+            <div class="cap-wbox" id="cap-wh-h"><div class="cap-wcol">${vociW(12, false)}</div><div class="cap-wband" aria-hidden="true"></div></div></div>
+          <div><div class="cap-wl">MINUTI</div>
+            <div class="cap-wbox" id="cap-wh-m"><div class="cap-wcol">${vociW(59, true)}</div><div class="cap-wband" aria-hidden="true"></div></div></div>
+        </div>
+        <div class="cap-wh-tip">Scorri, oppure tocca il numero al centro per scriverlo</div>
         <button class="cap-save-ok" type="button" id="cap-sv-ore">OK, SALVA ORE</button>
       </section>
       <section class="cap-sec"><h2>Stato</h2>
@@ -1323,28 +1335,91 @@ function capModale(m) {
         <div class="cap-av-box" id="cap-av-box" hidden>
           <label class="cap-lbl" for="cap-av-t">Perché è inefficiente? (obbligatorio)</label>
           <textarea id="cap-av-t" rows="3" placeholder="Scrivi il motivo..."></textarea>
-          ${sugs.length ? `<div class="cap-sug">${sugs.map((t) => `<button type="button" data-sug="${esc(t)}">${esc(t)}</button>`).join("")}</div>` : ""}
           <div class="cap-act"><button class="cap-save-ko" type="button" id="cap-sv-ko" disabled>SALVA INEFFICIENTE</button>
             <button class="btn" type="button" id="cap-av-an">Annulla</button></div>
         </div>
       </section>
     </div>`;
-  const aggOre = () => {
-    $("#cap-disp").textContent = capOreTxt(hh * 60 + mm);
-    d.querySelectorAll("[data-h]").forEach((b) => b.classList.toggle("on", +b.dataset.h === hh));
-    d.querySelectorAll("[data-m]").forEach((b) => b.classList.toggle("on", +b.dataset.m === mm));
-    $("#cap-m1").disabled = mm <= 0;
-    $("#cap-p1").disabled = mm >= 59;
-  };
+  const aggDisp = () => { $("#cap-disp").textContent = capOreTxt(hh * 60 + mm); };
   const ta = $("#cap-av-t"), svKo = $("#cap-sv-ko");
   const aggKo = () => { svKo.disabled = !ta.value.trim(); };
-  aggOre();
+  const creaWheel = (box, max, pad, label, getV, setV) => {
+    const col = box.querySelector(".cap-wcol"), items = [...col.children];
+    let onIdx = -1, raf = 0, inp = null, chiudiInp = null;
+    const clamp = (v) => Math.max(0, Math.min(max, v));
+    const segna = (v) => {
+      if (v === onIdx) return;
+      if (onIdx >= 0) items[onIdx].classList.remove("on");
+      onIdx = v;
+      items[v].classList.add("on");
+    };
+    const applica = (v, smooth) => {
+      v = clamp(v);
+      setV(v); segna(v); aggDisp();
+      if (smooth) col.scrollTo({ top: v * WH, behavior: "smooth" });
+      else col.scrollTop = v * WH;
+    };
+    const leggi = () => {
+      raf = 0;
+      if (!d.open || inp) return;
+      const v = clamp(Math.round(col.scrollTop / WH));
+      segna(v);
+      if (getV() !== v) { setV(v); aggDisp(); }
+    };
+    const apriInp = (cur) => {
+      if (inp) return;
+      const el = document.createElement("input");
+      el.className = "cap-winp";
+      el.inputMode = "numeric";
+      el.maxLength = 2;
+      el.autocomplete = "off";
+      el.enterKeyHint = "done";
+      el.setAttribute("aria-label", label);
+      el.value = pad ? String(cur).padStart(2, "0") : String(cur);
+      inp = el;
+      let chiuso = false;
+      const chiudi = (ok) => {
+        if (chiuso) return;
+        chiuso = true;
+        const raw = el.value.trim();
+        inp = null; chiudiInp = null;
+        el.remove();
+        const next = ok && /^-?\d+$/.test(raw) ? clamp(parseInt(raw, 10)) : cur;
+        applica(next, false);
+      };
+      chiudiInp = chiudi;
+      el.onkeydown = (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); chiudi(true); }
+        else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); chiudi(false); }
+      };
+      el.onblur = () => chiudi(true);
+      box.appendChild(el);
+      el.focus();
+      el.select();
+      try { el.setSelectionRange(0, el.value.length); } catch (_) {}
+    };
+    col.onscroll = () => { if (!raf) raf = requestAnimationFrame(leggi); };
+    col.onclick = (e) => {
+      const it = e.target.closest(".cap-wi");
+      if (!it) return;
+      const v = +it.dataset.v, cur = clamp(Math.round(col.scrollTop / WH));
+      if (v === cur) apriInp(cur);
+      else col.scrollTo({ top: v * WH, behavior: "smooth" });
+    };
+    return {
+      pos: (v) => applica(v, false),
+      flush: () => {
+        if (chiudiInp) chiudiInp(true);
+        else if (raf) { cancelAnimationFrame(raf); leggi(); }
+      }
+    };
+  };
+  const wH = creaWheel($("#cap-wh-h"), 12, false, "Ore", () => hh, (v) => { hh = v; });
+  const wM = creaWheel($("#cap-wh-m"), 59, true, "Minuti", () => mm, (v) => { mm = v; });
+  aggDisp();
   $("#cap-cl").onclick = () => d.close();
-  d.querySelectorAll("[data-h]").forEach((b) => b.onclick = () => { hh = +b.dataset.h; aggOre(); });
-  d.querySelectorAll("[data-m]").forEach((b) => b.onclick = () => { mm = +b.dataset.m; aggOre(); });
-  $("#cap-m1").onclick = () => { if (mm > 0) { mm--; aggOre(); } };
-  $("#cap-p1").onclick = () => { if (mm < 59) { mm++; aggOre(); } };
   $("#cap-sv-ore").onclick = () => {
+    wH.flush(); wM.flush();
     const min = hh * 60 + mm;
     capSalva($("#cap-sv-ore"), async () => {
       await aggiorna("capolinea", "volato", (v = {}) => {
@@ -1355,7 +1430,7 @@ function capModale(m) {
       });
       d.close(); render();
       toast(min ? `${ei(m.s)}: ${capOreTxt(min)} salvate` : prev ? `${ei(m.s)}: volo di oggi cancellato` : `${ei(m.s)}: nessun volo oggi`);
-    }, () => { aggOre(); aggKo(); });
+    }, () => { aggDisp(); aggKo(); });
   };
   $("#cap-eff").onclick = () => {
     if (st.ok) return;
@@ -1367,24 +1442,24 @@ function capModale(m) {
       const uguale = (!cur && !val) || (cur && val && cur.e === val.e && cur.m === val.m && cur.d === val.d && cur.ppl === val.ppl);
       if (!uguale) await aggiorna("stati", m.s, () => val);
       d.close(); render(); toast(`${ei(m.s)} efficiente`);
-    }, () => { aggOre(); aggKo(); });
+    }, () => { aggDisp(); aggKo(); });
   };
   $("#cap-ineff").onclick = () => {
     const box = $("#cap-av-box"); box.hidden = false; aggKo();
     box.scrollIntoView({ block: "nearest" });
   };
   ta.oninput = aggKo;
-  d.querySelectorAll("[data-sug]").forEach((b) => b.onclick = () => { ta.value = b.dataset.sug; aggKo(); });
   $("#cap-av-an").onclick = () => { $("#cap-av-box").hidden = true; ta.value = ""; aggKo(); };
   svKo.onclick = () => {
     const txt = ta.value.trim(); if (!txt) return;
     capSalva(svKo, async () => {
-      salvaRecAvaria(txt);
       await aggiorna("avarie", m.s, (arr = []) => [...arr, { d: giornoIso(), t: txt, cap: 1 }]);
       d.close(); render(); toast(`${ei(m.s)} inefficiente`);
-    }, () => { aggOre(); aggKo(); });
+    }, () => { aggDisp(); aggKo(); });
   };
   if (!d.open) d.showModal();
+  wH.pos(hh);
+  wM.pos(mm);
 }
 function capElenco() {
   const d = $("#dlg"), lista = capMacchine(), inEl = new Set(lista.map((x) => x.s));
