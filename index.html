@@ -342,6 +342,10 @@ body.cap input.cap-winp{position:absolute;left:6px;right:6px;top:104px;width:cal
 .cap-rim button{min-height:56px;padding:8px 16px;border:2px solid var(--ok);background:#fff;color:var(--ok);border-radius:12px;font:inherit;font-size:19px;font-weight:700;cursor:pointer}
 .cap-add-t{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
 .cap-err{color:var(--ko);font-weight:700;font-size:17px;margin:8px 0 0}
+.sv-ind{display:none;align-items:center;gap:5px;margin-left:8px;font-size:13px;font-weight:600;color:var(--mu);white-space:nowrap;vertical-align:middle}
+.sv-ind::before{content:"";width:7px;height:7px;border-radius:50%;background:#2b5cff}
+body.saving .sv-ind{display:inline-flex}
+body.cap .sv-ind{font-size:14px}
 @media (max-width:420px){
  .cap-grid{grid-template-columns:1fr 1fr;gap:10px}
  body.cap h1{font-size:24px}
@@ -470,44 +474,97 @@ async function gh(path, opts = {}) {
   const r = await fetch(API + path, { ...opts, cache: "no-store", headers: {
     Authorization: "Bearer " + PAT, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
   if (r.status === 404) return null;
-  if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? "Token non valido o senza accesso al repo dati" : "Errore GitHub " + r.status);
+  if (!r.ok) {
+    const e = new Error(r.status === 401 || r.status === 403 ? "Token non valido o senza accesso al repo dati" : "Errore GitHub " + r.status);
+    e.status = r.status; throw e;
+  }
   return r.json();
 }
 const dec = (b) => new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\s/g, "")), (c) => c.charCodeAt(0)));
 const enc = (s) => { let b = ""; new TextEncoder().encode(s).forEach((x) => b += String.fromCharCode(x)); return btoa(b); };
 async function leggi(path) { const j = await gh(path); return j ? { sha: j.sha, data: JSON.parse(dec(j.content)) } : { sha: null, data: null }; }
-async function scrivi(path, data, msg) {
-  const { sha } = await leggi(path); // sha fresco: niente 409 se l'altro dispositivo ha scritto nel frattempo
+async function scrivi(path, data, msg, sha) {
+  if (sha === undefined) ({ sha } = await leggi(path)); // sha fresco: niente 409 se l'altro dispositivo ha scritto nel frattempo
   await gh(path, { method: "PUT", body: JSON.stringify({ message: msg, content: enc(JSON.stringify(data, null, 1)), sha: sha || undefined }) });
 }
+const CACHE_K = ["g", "note", "stati", "avarie", "ppl", "vol", "capolinea"];
+function salvaCache() {
+  try { ls("sf_cache", JSON.stringify(Object.fromEntries(CACHE_K.map((k) => [k, S[k]])))); } catch (_) {}
+}
+function caricaCache() {
+  try {
+    const raw = ls("sf_cache"); if (!raw) return false;
+    const c = JSON.parse(raw);
+    if (!c || typeof c !== "object" || (c.g && !Array.isArray(c.g.linee))) return false;
+    S.g = c.g || null; S.note = c.note || {}; S.stati = c.stati || {}; S.avarie = c.avarie || {};
+    S.ppl = c.ppl || {}; S.vol = c.vol || {}; S.capolinea = c.capolinea || {};
+    return true;
+  } catch (_) { return false; }
+}
+let risolviPat, patPronto = new Promise((r) => { risolviPat = r; });
+let coda = patPronto, inCoda = 0, codaFile = {}, rev = 0;
+const aggCodaUi = () => document.body.classList.toggle("saving", inCoda > 0);
+function applica(cur, file, sigla, fn) {
+  const v = fn(cur[sigla]);
+  if (v == null || (v.length === 0 && file !== "capolinea")) delete cur[sigla]; else cur[sigla] = v;
+  return cur;
+}
 async function carica() {
-  const dir = (await gh("giornaliere")) || [];
-  const nomi = dir.map((f) => f.name).filter((n) => /\.json$/.test(n)).sort(), ult = nomi[nomi.length - 1];
-  const [g, n, s, q, av, cap] = await Promise.all([
-    ult ? leggi("giornaliere/" + ult) : { data: null },
-    leggi("note.json"), leggi("stati.json"), leggi("ppl.json"), leggi("avarie.json"), leggi("capolinea.json")
-  ]);
-  S.g = g.data; S.note = n.data || {}; S.stati = s.data || {}; S.ppl = q.data || {}; S.avarie = av.data || {}; S.capolinea = cap.data || {}; S.vol = {};
-  if (!S.g) return;
-  S.g.linee.sort((a, b) => ordine(a.tipo) - ordine(b.tipo));
-  // volato per la PPL: ore mese dell'ultima giornaliera di ogni mese, dal primo anno di PPL
-  const a0 = Object.keys(S.ppl).map((k) => k.split("|")[1]).sort()[0], m1 = S.g.data.slice(0, 7), um = {};
-  for (const x of nomi) um[x.slice(0, 7)] = x;
-  const mesi = Object.keys(um).filter((m) => a0 && m >= a0 && m < m1);
-  S.vol = Object.fromEntries(await Promise.all(mesi.map(async (m) => [m, oreG((await leggi("giornaliere/" + um[m])).data)])));
-  S.vol[m1] = oreG(S.g);
-  // mese con giornaliere incomplete (es. ottobre 2026 solo al 7): volato = ore totali a inizio mese dopo − a inizio mese
-  for (const m of mesi) { const a = S.vol[m], b = S.vol[Piano.piuMesi(m, 1)];
-    if (b) for (const s in a.o) if (a.i[s] != null && b.i[s] != null) a.o[s] = Math.max(a.o[s], b.i[s] - a.i[s]); }
+  while (true) {
+    await coda;
+    const r0 = rev;
+    const dir = (await gh("giornaliere")) || [];
+    const nomi = dir.map((f) => f.name).filter((n) => /\.json$/.test(n)).sort(), ult = nomi[nomi.length - 1];
+    const [g, n, s, q, av, cap] = await Promise.all([
+      ult ? leggi("giornaliere/" + ult) : { data: null },
+      leggi("note.json"), leggi("stati.json"), leggi("ppl.json"), leggi("avarie.json"), leggi("capolinea.json")
+    ]);
+    if (rev !== r0) continue;
+    S.g = g.data; S.note = n.data || {}; S.stati = s.data || {}; S.ppl = q.data || {}; S.avarie = av.data || {}; S.capolinea = cap.data || {}; S.vol = {};
+    if (!S.g) { salvaCache(); return; }
+    S.g.linee.sort((a, b) => ordine(a.tipo) - ordine(b.tipo));
+    if (CAP) { salvaCache(); return; }
+    // volato per la PPL: ore mese dell'ultima giornaliera di ogni mese, dal primo anno di PPL
+    const a0 = Object.keys(S.ppl).map((k) => k.split("|")[1]).sort()[0], m1 = S.g.data.slice(0, 7), um = {};
+    for (const x of nomi) um[x.slice(0, 7)] = x;
+    const mesi = Object.keys(um).filter((m) => a0 && m >= a0 && m < m1);
+    const vol = Object.fromEntries(await Promise.all(mesi.map(async (m) => [m, oreG((await leggi("giornaliere/" + um[m])).data)])));
+    vol[m1] = oreG(S.g);
+    // mese con giornaliere incomplete (es. ottobre 2026 solo al 7): volato = ore totali a inizio mese dopo − a inizio mese
+    for (const m of mesi) { const a = vol[m], b = vol[Piano.piuMesi(m, 1)];
+      if (b) for (const s in a.o) if (a.i[s] != null && b.i[s] != null) a.o[s] = Math.max(a.o[s], b.i[s] - a.i[s]); }
+    S.vol = vol;
+    salvaCache();
+    return;
+  }
 }
 const oreG = (g) => { const ae = g.linee.flatMap((l) => l.aerei); // o = ore del mese, i = ore totali a inizio mese
   return { d: g.data, o: Object.fromEntries(ae.map((a) => [a.sigla, a.oreMese || 0])), i: Object.fromEntries(ae.filter((a) => a.oreTot != null).map((a) => [a.sigla, a.oreTot - (a.oreMese || 0)])) }; };
-async function aggiorna(file, sigla, fn) { // rilegge, modifica, scrive: le modifiche dell'altro dispositivo non si perdono
-  const cur = (await leggi(file + ".json")).data || {};
-  const v = fn(cur[sigla]);
-  if (v == null || (v.length === 0 && file !== "capolinea")) delete cur[sigla]; else cur[sigla] = v;
-  await scrivi(file + ".json", cur, file + " " + sigla);
-  S[file] = cur;
+async function aggiorna(file, sigla, fn) { // ottimistica: aggiorna subito S e accoda la scrittura remota (rilegge, riapplica fn, scrive)
+  rev++;
+  S[file] = applica({ ...(S[file] || {}) }, file, sigla, fn);
+  salvaCache();
+  inCoda++; codaFile[file] = (codaFile[file] || 0) + 1; aggCodaUi();
+  const path = file + ".json", msg = file + " " + sigla;
+  const esegui = async () => {
+    const { sha, data } = await leggi(path);
+    const cur = applica({ ...(data || {}) }, file, sigla, fn);
+    await scrivi(path, cur, msg, sha);
+    return cur;
+  };
+  coda = coda.then(async () => {
+    try {
+      let cur;
+      try { cur = await esegui(); }
+      catch (e) { if (e && (e.status === 409 || e.status === 422)) cur = await esegui(); else throw e; }
+      if (codaFile[file] === 1) { S[file] = cur; salvaCache(); }
+    } catch (e) {
+      toast("Non salvato: " + (e && e.message ? e.message : String(e)));
+      setTimeout(() => { if (PAT) carica().then(render).catch(() => {}); }, 0);
+    } finally {
+      codaFile[file]--; inCoda--; aggCodaUi();
+    }
+  });
 }
 const AV_TIPICI = ["Spia chip detector", "Perdita olio", "Attesa materiale", "Vibrazioni eccessive", "Avaria avionica", "Ricerca guasti"];
 function salvaRecAvaria(t) {
@@ -536,7 +593,7 @@ const conPpl = (n, on) => { const r = { ...n }; if (on) delete r.ppl; else r.ppl
 const notaPpl = (n, on) => on ? { d: n.d, t: n.t } : { d: n.d, t: n.t, ppl: false };
 const invPpl = (idx) => (arr = []) => arr.map((n, i) => i === idx ? conPpl(n, n.ppl === false) : n);
 const btnPpl = (n, kind, idx, s) => `<button class="np-b${n.ppl === false ? " off" : ""}" data-ppl-k="${kind}" data-ppl-i="${idx}"${s ? ` data-ppl-s="${esc(s)}"` : ""} type="button" title="Mostra o nascondi al briefing (PPL)">${n.ppl === false ? "No PPL" : "PPL"}</button>`;
-const ancoraFerma = (sigla, v) => aggiorna("avarie", sigla, (arr = []) => arr.map((x, i) => i === v._i && x.t === v.t && x.d === v.d ? { ...x, ok: S.g.data } : x));
+const ancoraFerma = (sigla, v) => { const gg = S.g.data; return aggiorna("avarie", sigla, (arr = []) => arr.map((x, i) => i === v._i && x.t === v.t && x.d === v.d ? { ...x, ok: gg } : x)); };
 async function chiudiAvaria(sigla, item, reopenDet = false) {
   const snap = item._src === "stati" ? { ...(S.stati[sigla] || {}) } : { d: item.d, t: item.t, ...(item.ppl === false ? { ppl: false } : {}), ...(item.cap ? { cap: item.cap } : {}) };
   const fn = item._src === "stati"
@@ -642,7 +699,7 @@ function render() {
   const N = nascoste(), tutte = g.linee.flatMap((l) => l.aerei.filter((a) => (S.note[a.sigla] && S.note[a.sigla].length) || (eff(a).man && eff(a).c === "eff")).map((a) => [l, a]));
   const ann = tutte.filter(([, a]) => N[a.sigla] !== firma(a.sigla)), nn = tutte.length - ann.length;
   $("#app").innerHTML = `<header><h1>Situazione flotta</h1><button class="btn pri" id="bb">PPL</button>${imp}
-    <div class="sub" style="flex-basis:100%">Giornaliera del <b>${fd(g.data)}</b> · efficienti ${E} su ${T} (${P}%)${nAv ? ` · <span style="color:var(--ko);font-weight:600">${nAv} avari${nAv === 1 ? "a" : "e"}</span>` : ""}</div></header>
+    <div class="sub" style="flex-basis:100%">Giornaliera del <b>${fd(g.data)}</b> · efficienti ${E} su ${T} (${P}%)${nAv ? ` · <span style="color:var(--ko);font-weight:600">${nAv} avari${nAv === 1 ? "a" : "e"}</span>` : ""}<span class="sv-ind noprint">Salvo...</span></div></header>
    ${dom.map(({ a, v }, i) => `<div class="chiedi"><span><b>${esc(a.sigla)}</b> · avaria «${esc(v.t)}» del ${fd(v.d).slice(0, 5)}: la giornaliera del ${fd(g.data).slice(0, 5)} la dà IN LINEA. Risolta?</span>
      <span class="det-av-act"><button class="btn btn-xs pri" type="button" data-ch-si="${i}">Sì, risolta</button><button class="btn btn-xs" type="button" data-ch-no="${i}">No, ancora ferma</button></span></div>`).join("")}
    <nav class="tabs"><button data-p="0" style="--c:#7aa2ff"><b>Oggi</b>${nAv ? `<span style="color:var(--ko)">${nAv}</span>` : ann.length}</button>${g.linee.map((x, k) => { const [a, b] = conta(x.aerei);
@@ -662,15 +719,15 @@ function render() {
   });
   document.querySelectorAll("[data-h]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation();
     const N = nascoste(); N[b.dataset.h] = firma(b.dataset.h); ls("sf_nascoste", JSON.stringify(N)); render(); });
-  document.querySelectorAll("[data-ppl-s]").forEach((b) => b.onclick = async (ev) => { ev.stopPropagation(); b.disabled = true;
+  document.querySelectorAll("[data-ppl-s]").forEach((b) => b.onclick = async (ev) => { ev.stopPropagation();
     const k = b.dataset.pplK, idx = +b.dataset.pplI, sig = b.dataset.pplS;
     try { await aggiorna(k, sig, k === "stati" ? (o) => o ? conPpl(o, o.ppl === false) : null : invPpl(idx)); render(); }
-    catch (e) { toast(e.message); b.disabled = false; } });
-  document.querySelectorAll("[data-close-av]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); b.disabled = true;
+    catch (e) { toast(e.message); } });
+  document.querySelectorAll("[data-close-av]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation();
     chiudiAvaria(b.dataset.closeAv, { _src: b.dataset.avSrc, _i: +b.dataset.avI, d: b.dataset.avD, t: b.dataset.avT }); });
-  document.querySelectorAll("[data-ch-si]").forEach((b) => b.onclick = () => { b.disabled = true; const { a, v } = dom[+b.dataset.chSi]; chiudiAvaria(a.sigla, v); });
-  document.querySelectorAll("[data-ch-no]").forEach((b) => b.onclick = () => { b.disabled = true; const { a, v } = dom[+b.dataset.chNo];
-    ancoraFerma(a.sigla, v).then(render, (e) => { toast(e.message); b.disabled = false; }); });
+  document.querySelectorAll("[data-ch-si]").forEach((b) => b.onclick = () => { const { a, v } = dom[+b.dataset.chSi]; chiudiAvaria(a.sigla, v); });
+  document.querySelectorAll("[data-ch-no]").forEach((b) => b.onclick = () => { const { a, v } = dom[+b.dataset.chNo];
+    ancoraFerma(a.sigla, v).then(render, (e) => toast(e.message)); });
   if ($("#rn")) $("#rn").onclick = () => { ls("sf_nascoste", "{}"); render(); };
   $("#file").onchange = importa;
   $("#bb").onclick = () => vai("brief");
@@ -1166,12 +1223,14 @@ function dettaglio(sigla) {
   };
   const salvaAv = (t, on) => {
     const txt = String(t || "").trim(); if (!txt) return $("#av-t").focus();
+    const gg = giornoIso();
     salvaRecAvaria(txt);
-    salva(sigla, "avarie", (arr = []) => [...arr, notaPpl({ d: giornoIso(), t: txt }, on)]);
+    salva(sigla, "avarie", (arr = []) => [...arr, notaPpl({ d: gg, t: txt }, on)]);
   };
   const salvaNt = (on) => {
     const t = $("#nt").value.trim(); if (!t) return $("#nt").focus();
-    salva(sigla, "note", (arr = []) => ed < 0 ? [...arr, notaPpl({ d: giornoIso(), t }, on)] : arr.map((n, i) => i === ed ? notaPpl({ d: n.d, t }, on) : n));
+    const iEd = ed, gg = giornoIso();
+    salva(sigla, "note", (arr = []) => iEd < 0 ? [...arr, notaPpl({ d: gg, t }, on)] : arr.map((n, i) => i === iEd ? notaPpl({ d: n.d, t }, on) : n));
   };
   $("#cl").onclick = () => d.close();
   d.querySelector("details").ontoggle = (e) => S.info = e.target.open;
@@ -1180,9 +1239,9 @@ function dettaglio(sigla) {
   d.querySelectorAll("[data-av-q]").forEach((b) => b.onclick = () => salvaAv(b.dataset.avQ, true));
   if ($("#av-sv")) $("#av-sv").onclick = () => salvaAv($("#av-t").value, true);
   if ($("#av-sv-no")) $("#av-sv-no").onclick = () => salvaAv($("#av-t").value, false);
-  d.querySelectorAll("[data-av-no]").forEach((b) => b.onclick = () => { document.querySelectorAll("#dlg button").forEach((x) => x.disabled = true);
+  d.querySelectorAll("[data-av-no]").forEach((b) => b.onclick = () => {
     ancoraFerma(sigla, avMan[+b.dataset.avNo]).then(() => { render(); dettaglio(sigla); }, (e) => { toast(e.message); dettaglio(sigla); }); });
-  d.querySelectorAll("[data-av-cls]").forEach((b) => b.onclick = () => { document.querySelectorAll("#dlg button").forEach((x) => x.disabled = true); chiudiAvaria(sigla, avMan[+b.dataset.avCls], true); });
+  d.querySelectorAll("[data-av-cls]").forEach((b) => b.onclick = () => chiudiAvaria(sigla, avMan[+b.dataset.avCls], true));
   if ($("#bt-st")) $("#bt-st").onclick = () => { const box = $("#ed-st"); box.hidden = !box.hidden; if ($("#av-box")) $("#av-box").hidden = true; if (!box.hidden) box.scrollIntoView({ block: "nearest" }); };
   if ($("#st-an")) $("#st-an").onclick = () => { $("#ed-st").hidden = true; };
   $("#bt-nt").onclick = () => apriNota(-1);
@@ -1194,13 +1253,12 @@ function dettaglio(sigla) {
   });
   $("#ns").onclick = () => salvaNt(true);
   $("#ns-no").onclick = () => salvaNt(false);
-  d.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => salva(sigla, "note", (arr = []) => arr.filter((_, i) => i !== +b.dataset.del)));
-  d.querySelectorAll("[data-e]").forEach((b) => b.onclick = () => salva(sigla, "stati", () => ({ e: true, m: $("#mo").value.trim(), d: giornoIso() })));
+  d.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { const idx = +b.dataset.del; salva(sigla, "note", (arr = []) => arr.filter((_, i) => i !== idx)); });
+  d.querySelectorAll("[data-e]").forEach((b) => b.onclick = () => { const m = $("#mo").value.trim(), gg = giornoIso(); salva(sigla, "stati", () => ({ e: true, m, d: gg })); });
   if ($("#rp")) $("#rp").onclick = () => salva(sigla, "stati", () => null);
   if (!d.open) d.showModal();
 }
 async function salva(sigla, file, fn) {
-  document.querySelectorAll("#dlg button").forEach((b) => b.disabled = true);
   try { await aggiorna(file, sigla, fn); render(); } catch (e) { toast(e.message); }
   dettaglio(sigla);
 }
@@ -1276,19 +1334,6 @@ function capStato(s) {
   const av = avarieMan(s);
   return { ok: !av.length, m: av.map((v) => v.t).filter(Boolean).join(" · ") };
 }
-async function capSalva(btn, fn, ripristina) { // disabilita i controlli del dialogo durante il salvataggio
-  const d = $("#dlg"), ctrls = [...d.querySelectorAll("button, input, textarea")];
-  const prev = ctrls.map((el) => [el, el.disabled]), txt = btn.textContent;
-  ctrls.forEach((el) => el.disabled = true);
-  btn.textContent = "Salvataggio...";
-  try { await fn(); }
-  catch (e) {
-    toast(e.message);
-    btn.textContent = txt;
-    prev.forEach(([el, dis]) => el.disabled = dis);
-    if (ripristina) ripristina();
-  }
-}
 function renderCap() {
   const lista = capMacchine(), oggiD = giornoIso(), vol = S.capolinea.volato || {};
   const dataL = new Date().toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
@@ -1300,7 +1345,7 @@ function renderCap() {
       <div class="cap-st ${st.ok ? "ok" : "ko"}">${st.ok ? "EFFICIENTE" : "INEFFICIENTE"}${!st.ok && st.m ? `<div class="cap-st-m">${esc(st.m)}</div>` : ""}</div>
       <div class="cap-vol${min ? "" : " no"}">${min ? "Oggi: " + fh(min) : "Oggi: nessun volo"}</div></button>`;
   }).join("");
-  $("#app").innerHTML = `<header><div><h1>Capolinea UH-169</h1><div class="cap-data">${esc(dataL)}</div></div>
+  $("#app").innerHTML = `<header><div><h1>Capolinea UH-169</h1><div class="cap-data">${esc(dataL)}<span class="sv-ind noprint">Salvo...</span></div></div>
     <button class="btn cap-el-btn" id="cap-el" type="button">Elenco</button></header>
     ${cards ? `<div class="cap-grid">${cards}</div>` : '<p class="empty">Nessun elicottero in elenco. Tocca «Elenco» per aggiungerne.</p>'}`;
   document.querySelectorAll("[data-ci]").forEach((b) => b.onclick = () => capModale(lista[+b.dataset.ci]));
@@ -1418,31 +1463,27 @@ function capModale(m) {
   const wM = creaWheel($("#cap-wh-m"), 59, true, "Minuti", () => mm, (v) => { mm = v; });
   aggDisp();
   $("#cap-cl").onclick = () => d.close();
-  $("#cap-sv-ore").onclick = () => {
+  $("#cap-sv-ore").onclick = async () => {
     wH.flush(); wM.flush();
     const min = hh * 60 + mm;
-    capSalva($("#cap-sv-ore"), async () => {
-      await aggiorna("capolinea", "volato", (v = {}) => {
-        const n = { ...v }, gg = { ...(n[m.s] || {}) };
-        if (min > 0) gg[oggiD] = min; else delete gg[oggiD];
-        if (Object.keys(gg).length) n[m.s] = gg; else delete n[m.s];
-        return n;
-      });
-      d.close(); render();
-      toast(min ? `${ei(m.s)}: ${capOreTxt(min)} salvate` : prev ? `${ei(m.s)}: volo di oggi cancellato` : `${ei(m.s)}: nessun volo oggi`);
-    }, () => { aggDisp(); aggKo(); });
+    await aggiorna("capolinea", "volato", (v = {}) => {
+      const n = { ...v }, gg = { ...(n[m.s] || {}) };
+      if (min > 0) gg[oggiD] = min; else delete gg[oggiD];
+      if (Object.keys(gg).length) n[m.s] = gg; else delete n[m.s];
+      return n;
+    });
+    d.close(); render();
+    toast(min ? `${ei(m.s)}: ${capOreTxt(min)} salvate` : prev ? `${ei(m.s)}: volo di oggi cancellato` : `${ei(m.s)}: nessun volo oggi`);
   };
-  $("#cap-eff").onclick = () => {
+  $("#cap-eff").onclick = async () => {
     if (st.ok) return;
-    capSalva($("#cap-eff"), async () => {
-      if ((S.avarie[m.s] || []).length) await aggiorna("avarie", m.s, () => null);
-      const [, a] = S.g ? aereo(m.s) : [null, null];
-      const val = a && eff(a, false).c !== "eff" ? { e: true, m: "Efficiente per il capolinea", d: giornoIso() } : null;
-      const cur = S.stati[m.s] || null;
-      const uguale = (!cur && !val) || (cur && val && cur.e === val.e && cur.m === val.m && cur.d === val.d && cur.ppl === val.ppl);
-      if (!uguale) await aggiorna("stati", m.s, () => val);
-      d.close(); render(); toast(`${ei(m.s)} efficiente`);
-    }, () => { aggDisp(); aggKo(); });
+    if ((S.avarie[m.s] || []).length) await aggiorna("avarie", m.s, () => null);
+    const [, a] = S.g ? aereo(m.s) : [null, null];
+    const val = a && eff(a, false).c !== "eff" ? { e: true, m: "Efficiente per il capolinea", d: giornoIso() } : null;
+    const cur = S.stati[m.s] || null;
+    const uguale = (!cur && !val) || (cur && val && cur.e === val.e && cur.m === val.m && cur.d === val.d && cur.ppl === val.ppl);
+    if (!uguale) await aggiorna("stati", m.s, () => val);
+    d.close(); render(); toast(`${ei(m.s)} efficiente`);
   };
   $("#cap-ineff").onclick = () => {
     const box = $("#cap-av-box"); box.hidden = false; aggKo();
@@ -1450,12 +1491,11 @@ function capModale(m) {
   };
   ta.oninput = aggKo;
   $("#cap-av-an").onclick = () => { $("#cap-av-box").hidden = true; ta.value = ""; aggKo(); };
-  svKo.onclick = () => {
+  svKo.onclick = async () => {
     const txt = ta.value.trim(); if (!txt) return;
-    capSalva(svKo, async () => {
-      await aggiorna("avarie", m.s, (arr = []) => [...arr, { d: giornoIso(), t: txt, cap: 1 }]);
-      d.close(); render(); toast(`${ei(m.s)} inefficiente`);
-    }, () => { aggDisp(); aggKo(); });
+    const gg = giornoIso();
+    await aggiorna("avarie", m.s, (arr = []) => [...arr, { d: gg, t: txt, cap: 1 }]);
+    d.close(); render(); toast(`${ei(m.s)} inefficiente`);
   };
   if (!d.open) d.showModal();
   wH.pos(hh);
@@ -1487,30 +1527,24 @@ function capElenco() {
       </section>
     </div>`;
   $("#cap-el-cl").onclick = () => d.close();
-  d.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => {
+  d.querySelectorAll("[data-rm]").forEach((b) => b.onclick = async () => {
     const idx = +b.dataset.rm, item = lista[idx], nuova = lista.filter((_, k) => k !== idx);
-    capSalva(b, async () => {
-      await aggiorna("capolinea", "macchine", () => nuova);
-      render(); capElenco();
-      toast(`${ei(item.s)} tolto dall'elenco`, async () => {
-        try {
-          await aggiorna("capolinea", "macchine", (cur) => {
-            const arr = [...(Array.isArray(cur) ? cur : capDefault())];
-            if (!arr.some((x) => x.s === item.s)) arr.splice(Math.min(idx, arr.length), 0, item);
-            return arr;
-          });
-          render(); if ($("#dlg").open && $("#cap-el-box")) capElenco();
-          toast(`${ei(item.s)} rimesso in elenco`);
-        } catch (e) { toast(e.message); }
+    await aggiorna("capolinea", "macchine", () => nuova);
+    render(); capElenco();
+    toast(`${ei(item.s)} tolto dall'elenco`, async () => {
+      await aggiorna("capolinea", "macchine", (cur) => {
+        const arr = [...(Array.isArray(cur) ? cur : capDefault())];
+        if (!arr.some((x) => x.s === item.s)) arr.splice(Math.min(idx, arr.length), 0, item);
+        return arr;
       });
+      render(); if ($("#dlg").open && $("#cap-el-box")) capElenco();
+      toast(`${ei(item.s)} rimesso in elenco`);
     });
   });
-  d.querySelectorAll("[data-rim]").forEach((b) => b.onclick = () => {
+  d.querySelectorAll("[data-rim]").forEach((b) => b.onclick = async () => {
     const x = manc[+b.dataset.rim], nuova = [...lista, x];
-    capSalva(b, async () => {
-      await aggiorna("capolinea", "macchine", () => nuova);
-      render(); capElenco(); toast(`${ei(x.s)} aggiunto`);
-    });
+    await aggiorna("capolinea", "macchine", () => nuova);
+    render(); capElenco(); toast(`${ei(x.s)} aggiunto`);
   });
   let tipoSel = "UH-169B", tipoMan = false;
   const inp = $("#cap-add-s"), err = $("#cap-add-err");
@@ -1522,17 +1556,15 @@ function capElenco() {
     if (tG === "UH-169B" || tG === "UH-169D") { tipoSel = tG; aggTipo(); }
     else if (!tipoMan) { tipoSel = "UH-169B"; aggTipo(); }
   };
-  $("#cap-add-f").onsubmit = (e) => {
+  $("#cap-add-f").onsubmit = async (e) => {
     e.preventDefault();
     const sig = capNormSigla(inp.value);
     if (!sig) { err.textContent = "Scrivi la sigla dell'elicottero (es. 117)."; err.hidden = false; inp.focus(); return; }
     if (lista.some((x) => x.s === sig)) { err.textContent = `${ei(sig)} è già in elenco.`; err.hidden = false; inp.focus(); return; }
     err.hidden = true;
     const nuova = [...lista, { s: sig, t: tipoSel }];
-    capSalva($("#cap-add-b"), async () => {
-      await aggiorna("capolinea", "macchine", () => nuova);
-      render(); capElenco(); toast(`${ei(sig)} aggiunto`);
-    });
+    await aggiorna("capolinea", "macchine", () => nuova);
+    render(); capElenco(); toast(`${ei(sig)} aggiunto`);
   };
   if (!d.open) d.showModal();
 }
@@ -1547,9 +1579,19 @@ async function avvia() {
   const k = new URLSearchParams(location.hash.slice(1)).get("k"), frase = k || ls("sf_frase"); // #k=frase nel link del Web Viewer o del capolinea: niente frase da digitare (il frammento non va al server)
   if (!frase) return vistaFrase();
   if (!window.SF_PAT) { $("#app").innerHTML = `<p class="empty">Configurazione da completare: manca la chiave di accesso ai dati.</p>`; return; }
-  if (!PAT) try { PAT = await sblocca(frase); if (k) ls("sf_frase", frase); } catch (_) { ls("sf_frase", ""); return vistaFrase("Frase errata"); }
+  if (!S.g && caricaCache()) render();
+  if (!PAT) try { PAT = await sblocca(frase); risolviPat(); if (k) ls("sf_frase", frase); } catch (_) {
+    ls("sf_frase", ""); ls("sf_cache", "");
+    S.g = null; S.note = {}; S.stati = {}; S.avarie = {}; S.ppl = {}; S.vol = {}; S.capolinea = {};
+    patPronto = new Promise((r) => { risolviPat = r; }); coda = patPronto; inCoda = 0; codaFile = {}; aggCodaUi();
+    if ($("#dlg").open) $("#dlg").close();
+    return vistaFrase("Frase errata");
+  }
   try { await carica(); render(); }
-  catch (e) { $("#app").innerHTML = `<p class="empty">${esc(e.message)}<br><br><button class="btn" onclick="avvia()">Riprova</button></p>`; }
+  catch (e) {
+    if (S.g) toast(e.message);
+    else $("#app").innerHTML = `<p class="empty">${esc(e.message)}<br><br><button class="btn" onclick="avvia()">Riprova</button></p>`;
+  }
 }
 avvia();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
