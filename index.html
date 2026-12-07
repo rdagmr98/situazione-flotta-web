@@ -132,6 +132,13 @@ dialog::backdrop{background:#000a}
 .av-sug button{border:1px solid var(--line);background:var(--bg);color:var(--tx);padding:5px 9px;border-radius:8px;font:inherit;font-size:12px;cursor:pointer;text-align:left}
 .av-sug button:hover{border-color:#7aa2ff;background:var(--card)}
 .det-act{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.btn-ko{border-color:#ff5a5a66;color:#ff8585;background:#ff5a5a14}
+.det-rm{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.escl-row{display:flex;align-items:center;gap:8px;padding:7px 2px;border-bottom:1px solid var(--line)}
+.escl-row:last-child{border-bottom:0}
+.escl-info{flex:1;min-width:0;background:none;border:0;padding:0;color:var(--tx);font:inherit;text-align:left;cursor:pointer;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+.escl-info b{font-size:15px}
+.escl-info .sub{overflow-wrap:anywhere}
 [hidden]{display:none!important}
 table{width:100%;border-collapse:collapse;font-size:14px}
 td{padding:4px 0;border-bottom:1px solid var(--line);vertical-align:top}
@@ -394,7 +401,8 @@ let PAT = ""; // in chiaro solo in memoria: nella pagina pubblica c'è cifrato (
 const ls = (k, v) => { try { return v === undefined ? localStorage.getItem(k) || "" : localStorage.setItem(k, v); } catch (_) { return ""; } };
 // stati.json = { sigla: { e: efficiente?, m: motivo, d: giorno, ppl? } }: correzione giornaliera o avaria pregressa
 // avarie.json = { sigla: [{ d: giorno, t: testo, ppl? }] }: avarie aperte a mano (non spariscono alla nuova giornaliera)
-const S = { g: null, note: {}, stati: {}, avarie: {}, ppl: {}, vol: {}, capolinea: {}, vista: "macchine", flotta: ls("sf_flotta"), filtro: ls("sf_filtro") || "tutti", info: false };
+// esclusi.json = { sigla: { d: giorno } }: elicotteri tolti dalla flotta (es. ceduti ma ancora presenti in giornaliera)
+const S = { g: null, note: {}, stati: {}, avarie: {}, ppl: {}, vol: {}, capolinea: {}, esclusi: {}, vista: "macchine", flotta: ls("sf_flotta"), filtro: ls("sf_filtro") || "tutti", info: false };
 S.pag = ls("sf_pag");
 const KIOSK = new URLSearchParams(location.search).has("ppl"); // ?ppl: solo la PPL in sola lettura, per il Web Viewer di PowerPoint
 if (KIOSK) { S.pag = "brief"; setInterval(() => carica().then(render).catch(() => {}), 6e5); } // si aggiorna da sola ogni 10 minuti
@@ -420,7 +428,9 @@ function livello(sc) { // 2 = scaduta, 1 = vicina, 0 = ok, -1 = senza valore
 }
 const LV = ["var(--ok)", "var(--warn)", "var(--ko)"];
 const valore = (sc) => sc.ore != null ? fh(sc.ore) + " h" : sc.data ? fd(sc.data) + " (" + giorni(sc.data) + " gg)" : esc(sc.raw || "–");
-const vive = (a) => a.stato !== "ALIENAZIONE";
+const escluso = (a) => !!(S.esclusi && S.esclusi[typeof a === "string" ? a : a.sigla]);
+const attivi = (l) => l.aerei.filter((a) => !escluso(a));
+const vive = (a) => a.stato !== "ALIENAZIONE" && !escluso(a);
 const disp = (a) => { const o = a.scadenze.filter((s) => s.ore != null).map((s) => s.ore); return o.length ? Math.min(...o) : null; }; // ore alla prossima scadenza a ore
 const scadDataUrg = (a) => a.scadenze.filter((s) => s.data && livello(s) >= 1).sort((x, y) => x.data.localeCompare(y.data))[0] || null; // scadenza a data imminente o scaduta
 const motivoFermo = (a, x) => x.m ? breve(x.m) : x.man ? "Segnalata a mano" : x.c === "ind" ? "In industria" : stato(a.stato)[1];
@@ -435,7 +445,7 @@ function avarieMan(sigla) {
   return list;
 }
 function eff(a, opt = true) { // { c, kind, m, da, man, av, confermata, chiedi }
-  if (!vive(a)) return { c: "alien", kind: "alien", m: "", da: "" };
+  if (a.stato === "ALIENAZIONE") return { c: "alien", kind: "alien", m: "", da: "" };
   const aMano = typeof opt === "boolean" ? opt : opt.aMano !== false;
   const brief = typeof opt === "object" && !!opt.brief;
   const gKind = Giornaliera.classificaFermo(a);
@@ -489,7 +499,7 @@ async function scrivi(path, data, msg, sha) {
   if (sha === undefined) ({ sha } = await leggi(path)); // sha fresco: niente 409 se l'altro dispositivo ha scritto nel frattempo
   await gh(path, { method: "PUT", body: JSON.stringify({ message: msg, content: enc(JSON.stringify(data, null, 1)), sha: sha || undefined }) });
 }
-const CACHE_K = ["g", "note", "stati", "avarie", "ppl", "vol", "capolinea"];
+const CACHE_K = ["g", "note", "stati", "avarie", "ppl", "vol", "capolinea", "esclusi"];
 function salvaCache() {
   try { ls("sf_cache", JSON.stringify(Object.fromEntries(CACHE_K.map((k) => [k, S[k]])))); } catch (_) {}
 }
@@ -499,7 +509,7 @@ function caricaCache() {
     const c = JSON.parse(raw);
     if (!c || typeof c !== "object" || (c.g && !Array.isArray(c.g.linee))) return false;
     S.g = c.g || null; S.note = c.note || {}; S.stati = c.stati || {}; S.avarie = c.avarie || {};
-    S.ppl = c.ppl || {}; S.vol = c.vol || {}; S.capolinea = c.capolinea || {};
+    S.ppl = c.ppl || {}; S.vol = c.vol || {}; S.capolinea = c.capolinea || {}; S.esclusi = c.esclusi || {};
     return true;
   } catch (_) { return false; }
 }
@@ -517,12 +527,12 @@ async function carica() {
     const r0 = rev;
     const dir = (await gh("giornaliere")) || [];
     const nomi = dir.map((f) => f.name).filter((n) => /\.json$/.test(n)).sort(), ult = nomi[nomi.length - 1];
-    const [g, n, s, q, av, cap] = await Promise.all([
+    const [g, n, s, q, av, cap, es] = await Promise.all([
       ult ? leggi("giornaliere/" + ult) : { data: null },
-      leggi("note.json"), leggi("stati.json"), leggi("ppl.json"), leggi("avarie.json"), leggi("capolinea.json")
+      leggi("note.json"), leggi("stati.json"), leggi("ppl.json"), leggi("avarie.json"), leggi("capolinea.json"), leggi("esclusi.json")
     ]);
     if (rev !== r0) continue;
-    S.g = g.data; S.note = n.data || {}; S.stati = s.data || {}; S.ppl = q.data || {}; S.avarie = av.data || {}; S.capolinea = cap.data || {}; S.vol = {};
+    S.g = g.data; S.note = n.data || {}; S.stati = s.data || {}; S.ppl = q.data || {}; S.avarie = av.data || {}; S.capolinea = cap.data || {}; S.esclusi = es.data || {}; S.vol = {};
     if (!S.g) { salvaCache(); return; }
     S.g.linee.sort((a, b) => ordine(a.tipo) - ordine(b.tipo));
     if (CAP) { salvaCache(); return; }
@@ -580,7 +590,7 @@ function suggerimentiAvarie() {
   const daDati = [
     ...Object.values(S.avarie).flat().map((x) => x.t),
     ...Object.values(S.stati).filter((x) => !x.e && x.m).map((x) => x.m),
-    ...(S.g ? S.g.linee.flatMap((l) => l.aerei).filter((a) => Giornaliera.classificaFermo(a) === "corr" && a.attivita).map((a) => breve(a.attivita)) : [])
+    ...(S.g ? S.g.linee.flatMap(attivi).filter((a) => Giornaliera.classificaFermo(a) === "corr" && a.attivita).map((a) => breve(a.attivita)) : [])
   ];
   const seen = new Set(), out = [];
   for (const t of [...rec, ...daDati, ...AV_TIPICI]) {
@@ -614,6 +624,18 @@ async function chiudiAvaria(sigla, item, reopenDet = false) {
     });
   } catch (e) { toast(e.message); if (reopenDet) dettaglio(sigla); }
 }
+function escludiAereo(sigla) {
+  const d = giornoIso();
+  aggiorna("esclusi", sigla, () => ({ d }));
+  render();
+  toast(`${sigla} tolto dalla flotta`, () => rimettiAereo(sigla, true));
+}
+function rimettiAereo(sigla, silenzio = false) {
+  const snap = S.esclusi[sigla] || { d: giornoIso() };
+  aggiorna("esclusi", sigla, () => null);
+  render();
+  if (!silenzio) toast(`${sigla} rimesso in flotta`, () => { aggiorna("esclusi", sigla, () => snap); render(); });
+}
 
 // --- viste ---
 function toast(t, undoFn) {
@@ -639,7 +661,7 @@ function vistaFrase(err) {
   $("#fr").onsubmit = (e) => { e.preventDefault(); ls("sf_frase", $("#tok").value.trim().toLowerCase()); avvia(); };
 }
 function oggiPage(g, ann, nn) {
-  const corr = g.linee.flatMap((l) => l.aerei.map((a) => ({ l, a, x: eff(a) })).filter(({ x }) => x.kind === "corr"))
+  const corr = g.linee.flatMap((l) => attivi(l).map((a) => ({ l, a, x: eff(a) })).filter(({ x }) => x.kind === "corr"))
     .sort((u, v) => (!!(v.x.av && v.x.av.length) - !!(u.x.av && u.x.av.length)) || (u.x.da || "9999").localeCompare(v.x.da || "9999") || u.a.sigla.localeCompare(v.a.sigla));
   const avHtml = corr.map(({ l, a, x }) => {
     const [, stL, stT] = catVis(x), av0 = x.av && x.av[0], gg = txtGg(x.da), dt = x.da ? (gg ? gg + " · " : "") + "dal " + fd(x.da).slice(0, 5) : "in giorn. " + fd(g.data).slice(0, 5);
@@ -650,7 +672,7 @@ function oggiPage(g, ann, nn) {
       <div class="m"><b>${esc(x.m || "Avaria")}</b><div><span class="sub">${esc(meta)}</span>${av0 ? btnPpl(av0, av0._src, av0._i, a.sigla) : ""}</div></div>
       <div class="v">${btnClose || `<b style="color:var(--ko)">${stL}</b>`}</div></div>`;
   }).join("");
-  const scadUrg = g.linee.flatMap((l) => l.aerei.filter((a) => eff(a).c === "eff").map((a) => {
+  const scadUrg = g.linee.flatMap((l) => attivi(l).filter((a) => eff(a).c === "eff").map((a) => {
     const h = disp(a), du = scadDataUrg(a), hUrg = h != null && h < ORE_WARN;
     const zo = hUrg ? a.scadenze.find((s) => s.ore === h) : null; // la scadenza a ore più vicina
     return (hUrg || du) ? { l, a, h, du, zo, score: hUrg ? h : 10000 + giorni(du.data) } : null;
@@ -694,17 +716,17 @@ function render() {
   if (CAP) return renderCap();
   document.body.classList.toggle("chiaro", S.pag === "brief");
   if (S.pag === "brief") return renderBrief();
-  const [E, T, P] = conta(g.linee.flatMap((l) => l.aerei));
-  const nAv = g.linee.flatMap((l) => l.aerei).filter((a) => eff(a).kind === "corr").length;
-  const dom = g.linee.flatMap((l) => l.aerei.flatMap((a) => (eff(a).chiedi || []).map((v) => ({ a, v }))));
+  const [E, T, P] = conta(g.linee.flatMap(attivi));
+  const nAv = g.linee.flatMap(attivi).filter((a) => eff(a).kind === "corr").length;
+  const dom = g.linee.flatMap((l) => attivi(l).flatMap((a) => (eff(a).chiedi || []).map((v) => ({ a, v }))));
   const pag = ["note", ...g.linee.map((l) => l.tipo)], k0 = pag.indexOf(S.flotta), i = k0 < 0 ? 1 : k0;
-  const N = nascoste(), tutte = g.linee.flatMap((l) => l.aerei.filter((a) => (S.note[a.sigla] && S.note[a.sigla].length) || (eff(a).man && eff(a).c === "eff")).map((a) => [l, a]));
+  const N = nascoste(), tutte = g.linee.flatMap((l) => attivi(l).filter((a) => (S.note[a.sigla] && S.note[a.sigla].length) || (eff(a).man && eff(a).c === "eff")).map((a) => [l, a]));
   const ann = tutte.filter(([, a]) => N[a.sigla] !== firma(a.sigla)), nn = tutte.length - ann.length;
   $("#app").innerHTML = `<header><h1>Situazione flotta</h1><button class="btn pri" id="bb">PPL</button>${imp}
     <div class="sub" style="flex-basis:100%">Giornaliera del <b>${fd(g.data)}</b> · efficienti ${E} su ${T} (${P}%)${nAv ? ` · <span style="color:var(--ko);font-weight:600">${nAv} avari${nAv === 1 ? "a" : "e"}</span>` : ""}<span class="sv-ind noprint">Salvo...</span></div></header>
    ${dom.map(({ a, v }, i) => `<div class="chiedi"><span><b>${esc(a.sigla)}</b> · avaria «${esc(v.t)}» del ${fd(v.d).slice(0, 5)}: la giornaliera del ${fd(g.data).slice(0, 5)} la dà IN LINEA. Risolta?</span>
      <span class="det-av-act"><button class="btn btn-xs pri" type="button" data-ch-si="${i}">Sì, risolta</button><button class="btn btn-xs" type="button" data-ch-no="${i}">No, ancora ferma</button></span></div>`).join("")}
-   <nav class="tabs"><button data-p="0" style="--c:#7aa2ff"><b>Oggi</b>${nAv ? `<span style="color:var(--ko)">${nAv}</span>` : ann.length}</button>${g.linee.map((x, k) => { const [a, b] = conta(x.aerei);
+   <nav class="tabs"><button data-p="0" style="--c:#7aa2ff"><b>Oggi</b>${nAv ? `<span style="color:var(--ko)">${nAv}</span>` : ann.length}</button>${g.linee.map((x, k) => { const [a, b] = conta(attivi(x));
      return `<button data-p="${k + 1}" style="--c:${tipo(x.tipo)[1]}"><b>${esc(x.tipo)}</b>${a}/${b}</button>`; }).join("")}</nav>
    <div class="pager" id="pg">${oggiPage(g, ann, nn)}${g.linee.map(pagina).join("")}</div>
    <p class="sub" style="text-align:center">Importata ${new Date(g.importata).toLocaleString("it-IT")}</p>`;
@@ -727,6 +749,7 @@ function render() {
     catch (e) { toast(e.message); } });
   document.querySelectorAll("[data-close-av]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation();
     chiudiAvaria(b.dataset.closeAv, { _src: b.dataset.avSrc, _i: +b.dataset.avI, d: b.dataset.avD, t: b.dataset.avT }); });
+  document.querySelectorAll("[data-rim-fl]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); rimettiAereo(b.dataset.rimFl); });
   document.querySelectorAll("[data-ch-si]").forEach((b) => b.onclick = () => { const { a, v } = dom[+b.dataset.chSi]; chiudiAvaria(a.sigla, v); });
   document.querySelectorAll("[data-ch-no]").forEach((b) => b.onclick = () => { const { a, v } = dom[+b.dataset.chNo];
     ancoraFerma(a.sigla, v).then(render, (e) => toast(e.message)); });
@@ -1021,7 +1044,7 @@ function esportaPpl(fl, y) { // CSV per Excel italiano (; e BOM): una riga per m
   const q = (v) => `"${String(v).replace(/"/g, '""')}"`, h = (v) => String(+(v / 60).toFixed(2)).replace(".", ",");
   const cella = (v) => v == null ? "" : Array.isArray(v) ? v[0] + (v[1] > 1 ? " dal " + v[1] : "") + (v[2] ? " + " + h(v[2]) + " h" : "") : h(v);
   const ri = Object.keys(S.ppl).filter((k) => k.endsWith("|" + y) && gruppo(k.split("|")[0]) === fl)
-    .flatMap((k) => Object.entries(S.ppl[k].righe).map(([s, r]) => [s, k.split("|")[0], ...MESI_L.map((_, i) => cella(r[String(i + 1).padStart(2, "0")]))]));
+    .flatMap((k) => Object.entries(S.ppl[k].righe).filter(([s]) => !escluso(s)).map(([s, r]) => [s, k.split("|")[0], ...MESI_L.map((_, i) => cella(r[String(i + 1).padStart(2, "0")]))]));
   if (!ri.length) return toast(`Nessuna PPL ${fl} ${y}`);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["\ufeff" + [["EI", "Tipo", ...MESI_L.map((x) => x.slice(0, 3))], ...ri].map((r) => r.map(q).join(";")).join("\r\n")], { type: "text/csv" }));
@@ -1086,12 +1109,12 @@ function fermoRow(a) {
   </div>`;
 }
 function pagina(l) { // una pagina dello swipe per ogni flotta: efficienti a sinistra, fermi raggruppati (correttivi prima, programmati dopo)
-  const [img, col] = tipo(l.tipo), [e, t, pc] = conta(l.aerei), effs = l.aerei.map((a) => eff(a));
-  const urg = l.aerei.filter(vive).flatMap((a) => a.scadenze).filter((s) => livello(s) >= 1).length;
+  const aerei = attivi(l), [img, col] = tipo(l.tipo), [e, t, pc] = conta(aerei), effs = aerei.map((a) => eff(a));
+  const urg = aerei.filter(vive).flatMap((a) => a.scadenze).filter((s) => livello(s) >= 1).length;
   const filtro = FILTRI.find((f) => f[0] === S.filtro) || FILTRI[0], mac = S.vista === "macchine";
   let corpo = "";
   if (mac) {
-    const vis = l.aerei.filter((a) => filtro[2](eff(a)));
+    const vis = aerei.filter((a) => filtro[2](eff(a)));
     const effList = vis.filter((a) => eff(a).c === "eff");
     const fermiList = vis.filter((a) => { const c = eff(a).c; return c === "ineff" || c === "ind"; });
     const alienList = vis.filter((a) => eff(a).c === "alien");
@@ -1113,9 +1136,14 @@ function pagina(l) { // una pagina dello swipe per ogni flotta: efficienti a sin
     const pFer = fermiList.length ? `<div class="fp-box"><div class="fp-h"><span><i class="dot" style="background:var(--ko)"></i>Fermi</span><span>${fermiList.length}</span></div>${subCorr}${subProg}</div>` : "";
     const pan = pEff || pFer ? `<div class="fp${!pEff || !pFer ? " uno" : ""}">${pEff}${pFer}</div>` : "";
     const al = alienList.length ? (filtro[0] === "alien" ? `<div class="grid">${alienList.map(tile).join("")}</div>` : `<details class="al-box"><summary>In alienazione · ${alienList.length}</summary><div class="grid">${alienList.map(tile).join("")}</div></details>`) : "";
+    const tolti = filtro[0] === "tutti" ? l.aerei.filter(escluso) : [];
+    const esBox = tolti.length ? `<details class="al-box"><summary>Tolti dalla flotta · ${tolti.length}</summary><div class="escl-list">${tolti.map((a) => {
+      const es = S.esclusi[a.sigla] || {}, sub = [es.d && "dal " + fd(es.d).slice(0, 5), a.attivita && breve(a.attivita)].filter(Boolean).join(" · ");
+      return `<div class="escl-row"><button type="button" class="escl-info" data-s="${esc(a.sigla)}"><b>${esc(a.sigla)}</b>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</button><button type="button" class="btn btn-xs" data-rim-fl="${esc(a.sigla)}">Rimetti</button></div>`;
+    }).join("")}</div></details>` : "";
     corpo = `<div class="chips">${FILTRI.map(([k, n, f]) => { const c = effs.filter(f).length;
       return c || k === "tutti" || k === "eff" || k === "ineff" || k === filtro[0] ? `<button data-k="${k}" class="${k === filtro[0] ? "on" : ""}">${n} ${c}</button>` : ""; }).join("")}</div>
-      ${pan || al ? pan + al : '<p class="empty">Nessun aeromobile</p>'}`;
+      ${pan || al ? pan + al : '<p class="empty">Nessun aeromobile</p>'}${esBox}`;
   } else {
     corpo = scadenze(l);
   }
@@ -1147,7 +1175,7 @@ function scadenze(l) {
 }
 function dettaglio(sigla) {
   const l = S.g.linee.find((x) => x.aerei.some((a) => a.sigla === sigla)), a = l.aerei.find((x) => x.sigla === sigla);
-  const [img, col] = tipo(l.tipo), x = eff(a), auto = eff(a, false), [c, , s] = catVis(x), note = S.note[sigla] || [], avMan = avarieMan(sigla);
+  const [img, col] = tipo(l.tipo), x = eff(a), auto = eff(a, false), [c, , s] = catVis(x), note = S.note[sigla] || [], avMan = avarieMan(sigla), isEscl = escluso(sigla);
   const manEff = S.stati[sigla] && S.stati[sigla].e && S.g && S.stati[sigla].d >= S.g.data ? S.stati[sigla] : null;
   const tr = (k, v) => v ? `<tr><td>${k}</td><td>${v}</td></tr>` : "";
   const mmTxt = a.mm ? (/^MM/i.test(a.mm) ? a.mm : "MM " + a.mm) : "";
@@ -1179,7 +1207,7 @@ function dettaglio(sigla) {
   const d = $("#dlg");
   d.innerHTML = `<div class="dh"><img src="img/${img}.webp" alt=""><div class="t"><b style="font-size:20px">${esc(sigla)}</b>
     <div class="sub" style="color:${col}">${esc(l.tipo)}${mmTxt ? " · " + esc(mmTxt) : ""}</div></div>
-    <span class="st" style="color:var(--${c});font-weight:700">${s}${x.man ? "*" : ""}</span><button class="btn" id="cl">Chiudi</button></div>
+    <span class="st" style="color:var(--${isEscl ? "off" : c});font-weight:700">${isEscl ? "TOLTO" : s + (x.man ? "*" : "")}</span><button class="btn" id="cl">Chiudi</button></div>
    <div class="db">
     <div class="det-box">
      <div class="det-top"><div><span class="sub">Giornaliera:</span> <b>${esc(stato(a.stato)[1])}</b>${auto.m ? `<span class="sub"> · ${esc(auto.m)}</span>` : ""}</div>
@@ -1212,7 +1240,12 @@ function dettaglio(sigla) {
      <div class="det-act"><button class="btn pri" id="ns" type="button">Salva nota</button><button class="btn" id="ns-no" type="button">Salva · no briefing</button><button class="btn" id="nc" type="button">Annulla</button></div></div>
     <details ${S.info ? "open" : ""}><summary>Configurazione e motori</summary>
     ${a.motori.length ? `<h3>Turbomotori</h3><table>${a.motori.map((m) => tr(esc((m.tipo ? m.tipo + " " : "") + m.sn), m.fh != null ? fh(m.fh) + " h" : "–")).join("")}</table>` : ""}
-    <h3>Configurazione</h3><table>${tr("Config", esc(a.config))}${tr("Verricello", esc(a.verr))}${tr("Gancio", esc(a.gancio))}${tr("NVG", esc(a.nvg))}${a.ggLinea || a.ggPres ? tr("GG in linea / presenza", esc((a.ggLinea || "–") + " / " + (a.ggPres || "–"))) : ""}</table></details></div>`;
+    <h3>Configurazione</h3><table>${tr("Config", esc(a.config))}${tr("Verricello", esc(a.verr))}${tr("Gancio", esc(a.gancio))}${tr("NVG", esc(a.nvg))}${a.ggLinea || a.ggPres ? tr("GG in linea / presenza", esc((a.ggLinea || "–") + " / " + (a.ggPres || "–"))) : ""}</table></details>
+    ${KIOSK ? "" : isEscl
+      ? `<div class="det-rm"><span class="sub">Tolto dalla flotta${S.esclusi[sigla].d ? " il " + fd(S.esclusi[sigla].d) : ""}</span><button class="btn btn-xs pri" id="bt-rim" type="button">Rimetti in flotta</button></div>`
+      : `<div class="det-rm"><button class="btn btn-xs btn-ko" id="bt-escl" type="button">Togli dalla flotta</button></div>
+         <div class="det-ed" id="escl-box" hidden><div class="sub"><b>${esc(sigla)}</b> non comparirà più in flotta, Oggi, Scadenze e PPL, nemmeno alle prossime giornaliere. Potrai rimetterlo da «Tolti dalla flotta».</div>
+         <div class="det-act"><button class="btn btn-ko" id="escl-ok" type="button">Conferma, togli ${esc(sigla)}</button><button class="btn" id="escl-an" type="button">Annulla</button></div></div>`}</div>`;
   let ed = -1; // nota in modifica
   const segnaEd = (idx) => d.querySelectorAll(".note").forEach((el, k) => el.classList.toggle("on", k === idx));
   const apriNota = (idx) => {
@@ -1258,6 +1291,10 @@ function dettaglio(sigla) {
   d.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { const idx = +b.dataset.del; salva(sigla, "note", (arr = []) => arr.filter((_, i) => i !== idx)); });
   d.querySelectorAll("[data-e]").forEach((b) => b.onclick = () => { const m = $("#mo").value.trim(), gg = giornoIso(); salva(sigla, "stati", () => ({ e: true, m, d: gg })); });
   if ($("#rp")) $("#rp").onclick = () => salva(sigla, "stati", () => null);
+  if ($("#bt-escl")) $("#bt-escl").onclick = () => { const b = $("#escl-box"); b.hidden = !b.hidden; if (!b.hidden) b.scrollIntoView({ block: "nearest" }); };
+  if ($("#escl-an")) $("#escl-an").onclick = () => { $("#escl-box").hidden = true; };
+  if ($("#escl-ok")) $("#escl-ok").onclick = () => { d.close(); escludiAereo(sigla); };
+  if ($("#bt-rim")) $("#bt-rim").onclick = () => { d.close(); rimettiAereo(sigla); };
   if (!d.open) d.showModal();
 }
 async function salva(sigla, file, fn) {
@@ -1270,7 +1307,7 @@ async function importa(ev) {
     const g = await Giornaliera.leggiGiornaliera(await f.arrayBuffer());
     if (!g.data) throw new Error("Data della giornaliera non trovata nel file");
     const aMap = Object.fromEntries(g.linee.flatMap((l) => l.aerei.map((a) => [a.sigla, a])));
-    const avNote = Object.entries(S.avarie).flatMap(([sig, arr]) => arr.filter((v) => g.data > v.d && aMap[sig]).map((v) => {
+    const avNote = Object.entries(S.avarie).flatMap(([sig, arr]) => arr.filter((v) => g.data > v.d && aMap[sig] && !escluso(sig)).map((v) => {
       const st = aMap[sig].stato;
       return st === "IN LINEA" ? `${sig} (${v.t}): in questa giornaliera risulta IN LINEA: la conto efficiente e ti chiedo se è risolta.`
         : `${sig} (${v.t}): confermata ferma (${stato(st)[1]}).`;
@@ -1584,7 +1621,7 @@ async function avvia() {
   if (!S.g && caricaCache()) render();
   if (!PAT) try { PAT = await sblocca(frase); risolviPat(); if (k) ls("sf_frase", frase); } catch (_) {
     ls("sf_frase", ""); ls("sf_cache", "");
-    S.g = null; S.note = {}; S.stati = {}; S.avarie = {}; S.ppl = {}; S.vol = {}; S.capolinea = {};
+    S.g = null; S.note = {}; S.stati = {}; S.avarie = {}; S.ppl = {}; S.vol = {}; S.capolinea = {}; S.esclusi = {};
     patPronto = new Promise((r) => { risolviPat = r; }); coda = patPronto; inCoda = 0; codaFile = {}; aggCodaUi();
     if ($("#dlg").open) $("#dlg").close();
     return vistaFrase("Frase errata");
