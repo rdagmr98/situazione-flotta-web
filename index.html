@@ -34,6 +34,7 @@ background:var(--card);color:var(--mu);padding:6px 2px;border-radius:10px;font:i
 .chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 10px 0}
 .chips button{border:1px solid var(--line);background:var(--card2);color:var(--mu);padding:5px 10px;border-radius:999px;font:inherit;font-size:13px;cursor:pointer}
 .chips button.on{background:#2b5cff;border-color:#2b5cff;color:#fff}
+.chips button.chip-add{margin-left:auto;border-color:#7aa2ff55;color:#7aa2ff}
 .seg{display:flex;gap:8px;margin:8px 0}
 .seg button{flex:1;border:1px solid var(--line);background:var(--card2);color:var(--mu);padding:10px;border-radius:10px;font:inherit;font-weight:600;cursor:pointer}
 .seg button.on[data-e="1"]{background:var(--ok);border-color:var(--ok);color:#062312}
@@ -402,7 +403,8 @@ const ls = (k, v) => { try { return v === undefined ? localStorage.getItem(k) ||
 // stati.json = { sigla: { e: efficiente?, m: motivo, d: giorno, ppl? } }: correzione giornaliera o avaria pregressa
 // avarie.json = { sigla: [{ d: giorno, t: testo, ppl? }] }: avarie aperte a mano (non spariscono alla nuova giornaliera)
 // esclusi.json = { sigla: { d: giorno } }: elicotteri tolti dalla flotta (es. ceduti ma ancora presenti in giornaliera)
-const S = { g: null, note: {}, stati: {}, avarie: {}, ppl: {}, vol: {}, capolinea: {}, esclusi: {}, vista: "macchine", flotta: ls("sf_flotta"), filtro: ls("sf_filtro") || "tutti", info: false };
+// aggiunti.json = { sigla: { t: tipo, d: giorno } }: elicotteri al CAAE non ancora presenti in giornaliera
+const S = { g: null, note: {}, stati: {}, avarie: {}, ppl: {}, vol: {}, capolinea: {}, esclusi: {}, aggiunti: {}, vista: "macchine", flotta: ls("sf_flotta"), filtro: ls("sf_filtro") || "tutti", info: false };
 S.pag = ls("sf_pag");
 const KIOSK = new URLSearchParams(location.search).has("ppl"); // ?ppl: solo la PPL in sola lettura, per il Web Viewer di PowerPoint
 if (KIOSK) { S.pag = "brief"; setInterval(() => carica().then(render).catch(() => {}), 6e5); } // si aggiorna da sola ogni 10 minuti
@@ -429,7 +431,13 @@ function livello(sc) { // 2 = scaduta, 1 = vicina, 0 = ok, -1 = senza valore
 const LV = ["var(--ok)", "var(--warn)", "var(--ko)"];
 const valore = (sc) => sc.ore != null ? fh(sc.ore) + " h" : sc.data ? fd(sc.data) + " (" + giorni(sc.data) + " gg)" : esc(sc.raw || "–");
 const escluso = (a) => !!(S.esclusi && S.esclusi[typeof a === "string" ? a : a.sigla]);
-const attivi = (l) => l.aerei.filter((a) => !escluso(a));
+const inGiorn = (s) => !!(S.g && S.g.linee.some((l) => l.aerei.some((a) => a.sigla === s)));
+const fintoAereo = (sigla, x) => ({ sigla, mm: x.mm || "", config: "", verr: "", gancio: "", nvg: "", oreMese: 0, oreTot: null, stato: "IN LINEA", ggLinea: "", ggPres: "", attivita: "", inizio: null, perc: "", fine: "", scadenze: [], motori: [], cessione: null, _man: x });
+const aggiuntiLinea = (l) => Object.entries(S.aggiunti || {})
+  .filter(([s, x]) => x && x.t === l.tipo && !inGiorn(s) && !escluso(s))
+  .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+  .map(([s, x]) => fintoAereo(s, x));
+const attivi = (l) => [...l.aerei.filter((a) => !escluso(a)), ...aggiuntiLinea(l)];
 const vive = (a) => a.stato !== "ALIENAZIONE" && !escluso(a);
 const disp = (a) => { const o = a.scadenze.filter((s) => s.ore != null).map((s) => s.ore); return o.length ? Math.min(...o) : null; }; // ore alla prossima scadenza a ore
 const scadDataUrg = (a) => a.scadenze.filter((s) => s.data && livello(s) >= 1).sort((x, y) => x.data.localeCompare(y.data))[0] || null; // scadenza a data imminente o scaduta
@@ -459,7 +467,7 @@ function eff(a, opt = true) { // { c, kind, m, da, man, av, confermata, chiedi }
   if (!aMano) return auto;
   const avAll = avarieMan(a.sigla);
   // la giornaliera comanda: se dopo l'avaria dà la macchina IN LINEA è efficiente, e l'app chiede «risolta?» finché non rispondi (No = ok: data giornaliera)
-  const chiedi = auto.c === "eff" ? avAll.filter((v) => S.g.data > v.d && !(v.ok >= S.g.data)) : [];
+  const chiedi = !a._man && auto.c === "eff" ? avAll.filter((v) => S.g.data > v.d && !(v.ok >= S.g.data)) : [];
   const avVis = avAll.filter((v) => !chiedi.includes(v) && !(brief && v.ppl === false));
   const o = S.stati[a.sigla];
   if (o && o.e && S.g && o.d >= S.g.data && !avVis.length) return { c: "eff", kind: "eff", m: o.m, da: o.d, man: o, chiedi };
@@ -499,7 +507,7 @@ async function scrivi(path, data, msg, sha) {
   if (sha === undefined) ({ sha } = await leggi(path)); // sha fresco: niente 409 se l'altro dispositivo ha scritto nel frattempo
   await gh(path, { method: "PUT", body: JSON.stringify({ message: msg, content: enc(JSON.stringify(data, null, 1)), sha: sha || undefined }) });
 }
-const CACHE_K = ["g", "note", "stati", "avarie", "ppl", "vol", "capolinea", "esclusi"];
+const CACHE_K = ["g", "note", "stati", "avarie", "ppl", "vol", "capolinea", "esclusi", "aggiunti"];
 function salvaCache() {
   try { ls("sf_cache", JSON.stringify(Object.fromEntries(CACHE_K.map((k) => [k, S[k]])))); } catch (_) {}
 }
@@ -509,7 +517,7 @@ function caricaCache() {
     const c = JSON.parse(raw);
     if (!c || typeof c !== "object" || (c.g && !Array.isArray(c.g.linee))) return false;
     S.g = c.g || null; S.note = c.note || {}; S.stati = c.stati || {}; S.avarie = c.avarie || {};
-    S.ppl = c.ppl || {}; S.vol = c.vol || {}; S.capolinea = c.capolinea || {}; S.esclusi = c.esclusi || {};
+    S.ppl = c.ppl || {}; S.vol = c.vol || {}; S.capolinea = c.capolinea || {}; S.esclusi = c.esclusi || {}; S.aggiunti = c.aggiunti || {};
     return true;
   } catch (_) { return false; }
 }
@@ -527,12 +535,12 @@ async function carica() {
     const r0 = rev;
     const dir = (await gh("giornaliere")) || [];
     const nomi = dir.map((f) => f.name).filter((n) => /\.json$/.test(n)).sort(), ult = nomi[nomi.length - 1];
-    const [g, n, s, q, av, cap, es] = await Promise.all([
+    const [g, n, s, q, av, cap, es, ag] = await Promise.all([
       ult ? leggi("giornaliere/" + ult) : { data: null },
-      leggi("note.json"), leggi("stati.json"), leggi("ppl.json"), leggi("avarie.json"), leggi("capolinea.json"), leggi("esclusi.json")
+      leggi("note.json"), leggi("stati.json"), leggi("ppl.json"), leggi("avarie.json"), leggi("capolinea.json"), leggi("esclusi.json"), leggi("aggiunti.json")
     ]);
     if (rev !== r0) continue;
-    S.g = g.data; S.note = n.data || {}; S.stati = s.data || {}; S.ppl = q.data || {}; S.avarie = av.data || {}; S.capolinea = cap.data || {}; S.esclusi = es.data || {}; S.vol = {};
+    S.g = g.data; S.note = n.data || {}; S.stati = s.data || {}; S.ppl = q.data || {}; S.avarie = av.data || {}; S.capolinea = cap.data || {}; S.esclusi = es.data || {}; S.aggiunti = ag.data || {}; S.vol = {};
     if (!S.g) { salvaCache(); return; }
     S.g.linee.sort((a, b) => ordine(a.tipo) - ordine(b.tipo));
     if (CAP) { salvaCache(); return; }
@@ -625,7 +633,15 @@ async function chiudiAvaria(sigla, item, reopenDet = false) {
   } catch (e) { toast(e.message); if (reopenDet) dettaglio(sigla); }
 }
 function escludiAereo(sigla) {
+  if (!inGiorn(sigla)) {
+    const snap = S.aggiunti[sigla];
+    aggiorna("aggiunti", sigla, () => null);
+    render();
+    toast(`${sigla} tolto dalla flotta`, () => { if (snap) { aggiorna("aggiunti", sigla, () => snap); render(); } });
+    return;
+  }
   const d = giornoIso();
+  if (S.aggiunti[sigla]) aggiorna("aggiunti", sigla, () => null);
   aggiorna("esclusi", sigla, () => ({ d }));
   render();
   toast(`${sigla} tolto dalla flotta`, () => rimettiAereo(sigla, true));
@@ -635,6 +651,35 @@ function rimettiAereo(sigla, silenzio = false) {
   aggiorna("esclusi", sigla, () => null);
   render();
   if (!silenzio) toast(`${sigla} rimesso in flotta`, () => { aggiorna("esclusi", sigla, () => snap); render(); });
+}
+function dlgAggiungi(tipoDef) {
+  const d = $("#dlg"), tipi = S.g.linee.map((l) => l.tipo);
+  const tp0 = tipi.includes(tipoDef) ? tipoDef : tipi[0];
+  d.innerHTML = `<div class="dh"><div class="t"><b>Aggiungi elicottero</b><div class="sub">Al CAAE ma non ancora in giornaliera</div></div><button class="btn" id="cl" type="button">Chiudi</button></div>
+    <form class="db fm" id="add-f">
+      <label>Sigla (es. 122)<input id="add-s" inputmode="numeric" placeholder="es. 122" autocomplete="off" required></label>
+      <label>Flotta<select id="add-t">${tipi.map((t) => `<option value="${esc(t)}"${t === tp0 ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+      <div id="add-err" style="color:var(--ko);font-size:13px;margin:6px 0" hidden></div>
+      <div class="det-act"><button class="btn pri" type="submit">Aggiungi</button><button class="btn" id="add-an" type="button">Annulla</button></div>
+    </form>`;
+  const inp = $("#add-s"), sel = $("#add-t"), err = $("#add-err");
+  $("#cl").onclick = $("#add-an").onclick = () => d.close();
+  inp.oninput = () => { err.hidden = true; };
+  $("#add-f").onsubmit = (e) => {
+    e.preventDefault();
+    const sig = capNormSigla(inp.value), tp = sel.value;
+    if (!sig) { err.textContent = "Scrivi la sigla dell'elicottero."; err.hidden = false; inp.focus(); return; }
+    if (escluso(sig) && inGiorn(sig)) { const [tpG] = aereo(sig); if (tpG) { S.flotta = tpG; ls("sf_flotta", tpG); } d.close(); rimettiAereo(sig); return; }
+    const [tpCur] = aereo(sig);
+    if (tpCur && !escluso(sig)) { err.textContent = `${sig} è già in flotta (${tpCur}).`; err.hidden = false; inp.focus(); return; }
+    if (escluso(sig)) aggiorna("esclusi", sig, () => null);
+    const gg = giornoIso();
+    aggiorna("aggiunti", sig, () => ({ t: tp, d: gg }));
+    S.flotta = tp; ls("sf_flotta", tp);
+    d.close(); render();
+    toast(`${sig} aggiunto a ${tp}`, () => { aggiorna("aggiunti", sig, () => null); render(); });
+  };
+  d.showModal(); inp.focus();
 }
 
 // --- viste ---
@@ -750,6 +795,7 @@ function render() {
   document.querySelectorAll("[data-close-av]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation();
     chiudiAvaria(b.dataset.closeAv, { _src: b.dataset.avSrc, _i: +b.dataset.avI, d: b.dataset.avD, t: b.dataset.avT }); });
   document.querySelectorAll("[data-rim-fl]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); rimettiAereo(b.dataset.rimFl); });
+  document.querySelectorAll("[data-add-fl]").forEach((b) => b.onclick = () => dlgAggiungi(b.dataset.addFl));
   document.querySelectorAll("[data-ch-si]").forEach((b) => b.onclick = () => { const { a, v } = dom[+b.dataset.chSi]; chiudiAvaria(a.sigla, v); });
   document.querySelectorAll("[data-ch-no]").forEach((b) => b.onclick = () => { const { a, v } = dom[+b.dataset.chNo];
     ancoraFerma(a.sigla, v).then(render, (e) => toast(e.message)); });
@@ -782,7 +828,11 @@ S.bf = ls("sf_bf"); S.zoom = ls("sf_zoom"); S.mm = null; S.mod = false; S.bozza 
 const zoom = () => S.zoom === "anno" ? "anno" : "mese";
 const mese = () => S.mm || S.g.data.slice(0, 7);
 const sposta = (k) => { S.mm = Piano.piuMesi(mese(), zoom() === "anno" ? 12 * k : k); render(); };
-function aereo(s) { for (const l of S.g.linee) { const a = l.aerei.find((x) => x.sigla === s); if (a) return [l.tipo, a]; } return [null, null]; }
+function aereo(s) {
+  for (const l of S.g.linee) { const a = l.aerei.find((x) => x.sigla === s); if (a) return [l.tipo, a]; }
+  const m = S.aggiunti && S.aggiunti[s];
+  return m ? [m.t, fintoAereo(s, m)] : [null, null];
+}
 function residuo(a) { // ore alla prossima scadenza a ore e quale
   const s = a.scadenze.filter((x) => x.ore != null).sort((x, y) => x.ore - y.ore)[0];
   return s ? [Math.max(s.ore, 0), breve(s.tipo)] : [null, ""];
@@ -797,7 +847,7 @@ function tuttiMesi(s) { // mesi consecutivi che la riga della bozza può toccare
 }
 const rigaS = (s, ed) => { const r = Piano.pplMesi(S.ppl)[s] || [];
   if (ed) return S.bozza[s] ? Piano.riga(S.bozza[s], tuttiMesi(s)) : r;
-  const a = S.g.linee.flatMap((l) => l.aerei).find((x) => x.sigla === s); // in sola lettura conta anche cosa è fermo oggi per la giornaliera
+  const [, a] = aereo(s); // in sola lettura conta anche cosa è fermo oggi per la giornaliera
   const x = a && eff(a, { brief: true });
   return a && a.stato !== "IN LINEA" && a.attivita && x && ["ineff", "ind"].includes(x.c) ? Piano.conGiornaliera(r, S.g.data.slice(0, 7), a.attivita) : r; };
 const minPx = () => KIOSK ? 10 : zoom() === "anno" ? (S.mod ? 9 : 10) : 12;
@@ -820,7 +870,7 @@ function adatta(bf, z, min) { // carattere più grande con la tabella intera a s
 addEventListener("resize", () => { const b = $(".bf"); if (b) adatta(b, zoom(), minPx()); });
 function tavola(fl, z, m, ed) { // PPL di una flotta: z "mese" | "anno", m "AAAA-MM", ed = ore e lavorazioni modificabili → { tt, tab }
   const g = S.g, m0 = g.data.slice(0, 7), y = m.slice(0, 4), linee = g.linee.filter((l) => gruppo(l.tipo) === fl);
-  const tutti = linee.flatMap((l) => l.aerei.filter(vive).map((a) => [l, a])), [E, T] = conta(tutti.map(([, a]) => a), !ed);
+  const tutti = linee.flatMap((l) => attivi(l).filter(vive).map((a) => [l, a])), [E, T] = conta(tutti.map(([, a]) => a), !ed);
   const vol = (s, k) => S.vol[k] ? S.vol[k].o[s] ?? null : null, hh = (v) => v ? fh(v) : "", som = (xs) => xs.reduce((t, x) => t + (x || 0), 0);
   const pc = (v, p) => p > 0 && v != null ? ` <small class="pc">${Math.round(v / p * 100)}%</small>` : "";
   const inp = (s, k, v) => `<input type="number" min="0" step="any" inputmode="decimal" data-s="${esc(s)}" data-m="${k}" value="${v == null ? "" : +(v / 60).toFixed(2)}" aria-label="Ore ${esc(s)} ${nMese(k)}">`;
@@ -1142,7 +1192,7 @@ function pagina(l) { // una pagina dello swipe per ogni flotta: efficienti a sin
       return `<div class="escl-row"><button type="button" class="escl-info" data-s="${esc(a.sigla)}"><b>${esc(a.sigla)}</b>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</button><button type="button" class="btn btn-xs" data-rim-fl="${esc(a.sigla)}">Rimetti</button></div>`;
     }).join("")}</div></details>` : "";
     corpo = `<div class="chips">${FILTRI.map(([k, n, f]) => { const c = effs.filter(f).length;
-      return c || k === "tutti" || k === "eff" || k === "ineff" || k === filtro[0] ? `<button data-k="${k}" class="${k === filtro[0] ? "on" : ""}">${n} ${c}</button>` : ""; }).join("")}</div>
+      return c || k === "tutti" || k === "eff" || k === "ineff" || k === filtro[0] ? `<button data-k="${k}" class="${k === filtro[0] ? "on" : ""}">${n} ${c}</button>` : ""; }).join("")}<button type="button" class="chip-add" data-add-fl="${esc(l.tipo)}">+ Aggiungi</button></div>
       ${pan || al ? pan + al : '<p class="empty">Nessun aeromobile</p>'}${esBox}`;
   } else {
     corpo = scadenze(l);
@@ -1162,10 +1212,10 @@ function tile(a) {
   const x = eff(a), [c, s] = catVis(x), n = (S.note[a.sigla] || []).length, h = vive(a) ? disp(a) : null, du = vive(a) ? scadDataUrg(a) : null;
   return `<button class="tile" data-s="${esc(a.sigla)}" style="--st:var(--${c})"><b>${esc(a.sigla)}</b>
     <span class="st">${s}${x.man ? "*" : ""}</span>${n ? `<span class="pill">✎${n}</span>` : ""}
-    ${h != null ? `<span class="h" style="color:${LV[livello({ ore: h })]}">${fh(h)} h</span>` : ""}${du ? `<span class="dt" style="color:${LV[livello(du)]}">${esc(du.tipo)} ${giorni(du.data)} gg</span>` : ""}</button>`;
+    ${h != null ? `<span class="h" style="color:${LV[livello({ ore: h })]}">${fh(h)} h</span>` : a._man ? `<span class="dt" style="color:var(--mu)">a mano</span>` : ""}${du ? `<span class="dt" style="color:${LV[livello(du)]}">${esc(du.tipo)} ${giorni(du.data)} gg</span>` : ""}</button>`;
 }
 function scadenze(l) {
-  const voci = l.aerei.filter(vive).flatMap((a) => a.scadenze.map((s) => ({ a, s })));
+  const voci = attivi(l).filter(vive).flatMap((a) => a.scadenze.map((s) => ({ a, s })));
   const riga = ({ a, s }) => `<div class="row" data-s="${esc(a.sigla)}" style="--lv:${LV[Math.max(livello(s), 0)]}">
     <div class="a"><b>${esc(a.sigla)}</b></div><div class="m">${esc(s.tipo)}</div><div class="v">${valore(s)}</div></div>`;
   const ore = voci.filter((v) => v.s.ore != null).sort((x, y) => x.s.ore - y.s.ore);
@@ -1174,7 +1224,8 @@ function scadenze(l) {
     <div class="list"><h2>A data</h2>${dat.map(riga).join("") || '<p class="empty">Nessuna</p>'}</div>`;
 }
 function dettaglio(sigla) {
-  const l = S.g.linee.find((x) => x.aerei.some((a) => a.sigla === sigla)), a = l.aerei.find((x) => x.sigla === sigla);
+  const [tp, a] = aereo(sigla); if (!a) return;
+  const l = S.g.linee.find((x) => x.tipo === tp) || { tipo: tp, aerei: [] };
   const [img, col] = tipo(l.tipo), x = eff(a), auto = eff(a, false), [c, , s] = catVis(x), note = S.note[sigla] || [], avMan = avarieMan(sigla), isEscl = escluso(sigla);
   const manEff = S.stati[sigla] && S.stati[sigla].e && S.g && S.stati[sigla].d >= S.g.data ? S.stati[sigla] : null;
   const tr = (k, v) => v ? `<tr><td>${k}</td><td>${v}</td></tr>` : "";
@@ -1210,7 +1261,7 @@ function dettaglio(sigla) {
     <span class="st" style="color:var(--${isEscl ? "off" : c});font-weight:700">${isEscl ? "TOLTO" : s + (x.man ? "*" : "")}</span><button class="btn" id="cl">Chiudi</button></div>
    <div class="db">
     <div class="det-box">
-     <div class="det-top"><div><span class="sub">Giornaliera:</span> <b>${esc(stato(a.stato)[1])}</b>${auto.m ? `<span class="sub"> · ${esc(auto.m)}</span>` : ""}</div>
+     <div class="det-top"><div>${a._man ? `<span class="sub">Aggiunto a mano${a._man.d ? " il " + fd(a._man.d).slice(0, 5) : ""}</span> · <b>Non ancora in giornaliera</b>` : `<span class="sub">Giornaliera:</span> <b>${esc(stato(a.stato)[1])}</b>${auto.m ? `<span class="sub"> · ${esc(auto.m)}</span>` : ""}`}</div>
       ${vive(a) ? `<div class="det-av-act"><button class="btn btn-xs pri" id="bt-av" type="button">+ Segna avaria</button>${auto.c !== "eff" || manEff ? `<button class="btn btn-xs" id="bt-st" type="button">${manEff ? "Stato" : "Efficiente?"}</button>` : ""}</div>` : ""}</div>
      ${detAtt ? `<div class="sub" style="margin-top:4px">${detAtt}</div>` : ""}
      ${ces ? `<div class="sub" style="margin-top:4px">Cessione temporanea: ${ces}</div>` : ""}
@@ -1230,21 +1281,21 @@ function dettaglio(sigla) {
        <div class="det-act"><button class="btn pri" data-e="1" type="button">Segna efficiente oggi</button><button class="btn" id="st-an" type="button">Annulla</button></div>
      </div>` : ""}
     </div>
-    <h3>Ore di volo</h3>
-    <div class="det-ov"><div><span>Nel mese</span><b>${fh(a.oreMese)}</b></div><div><span>Totali</span><b>${fh(a.oreTot)}</b></div></div>
+    ${a._man ? "" : `<h3>Ore di volo</h3>
+    <div class="det-ov"><div><span>Nel mese</span><b>${fh(a.oreMese)}</b></div><div><span>Totali</span><b>${fh(a.oreTot)}</b></div></div>`}
     ${scad.length ? `<h3>Prossime scadenze</h3><table>${scad.map((sc) => { const lv = livello(sc);
       return `<tr><td><span class="dot" style="background:${lv < 0 ? "var(--off)" : LV[lv]}"></span>${esc(sc.tipo)}</td><td>${valore(sc)}</td></tr>`; }).join("")}</table>` : ""}
     <div class="det-sh"><h3>Note${note.length ? ` (${note.length})` : ""}</h3><button class="btn btn-xs pri" id="bt-nt" type="button">+ Aggiungi nota</button></div>
     ${note.map((n, i) => `<div class="note"><p data-ed="${i}"><small>${fd(n.d)} · tocca per modificare</small>${esc(n.t)}</p>${btnPpl(n, "note", i)}<button data-del="${i}" aria-label="Elimina nota">×</button></div>`).join("") || '<p class="sub" id="no-nt" style="margin:0">Nessuna nota.</p>'}
     <div id="nf" hidden style="margin-top:8px"><textarea id="nt" placeholder="Annota qualcosa su ${esc(sigla)}..."></textarea>
      <div class="det-act"><button class="btn pri" id="ns" type="button">Salva nota</button><button class="btn" id="ns-no" type="button">Salva · no briefing</button><button class="btn" id="nc" type="button">Annulla</button></div></div>
-    <details ${S.info ? "open" : ""}><summary>Configurazione e motori</summary>
+    ${a._man ? "" : `<details ${S.info ? "open" : ""}><summary>Configurazione e motori</summary>
     ${a.motori.length ? `<h3>Turbomotori</h3><table>${a.motori.map((m) => tr(esc((m.tipo ? m.tipo + " " : "") + m.sn), m.fh != null ? fh(m.fh) + " h" : "–")).join("")}</table>` : ""}
-    <h3>Configurazione</h3><table>${tr("Config", esc(a.config))}${tr("Verricello", esc(a.verr))}${tr("Gancio", esc(a.gancio))}${tr("NVG", esc(a.nvg))}${a.ggLinea || a.ggPres ? tr("GG in linea / presenza", esc((a.ggLinea || "–") + " / " + (a.ggPres || "–"))) : ""}</table></details>
+    <h3>Configurazione</h3><table>${tr("Config", esc(a.config))}${tr("Verricello", esc(a.verr))}${tr("Gancio", esc(a.gancio))}${tr("NVG", esc(a.nvg))}${a.ggLinea || a.ggPres ? tr("GG in linea / presenza", esc((a.ggLinea || "–") + " / " + (a.ggPres || "–"))) : ""}</table></details>`}
     ${KIOSK ? "" : isEscl
       ? `<div class="det-rm"><span class="sub">Tolto dalla flotta${S.esclusi[sigla].d ? " il " + fd(S.esclusi[sigla].d) : ""}</span><button class="btn btn-xs pri" id="bt-rim" type="button">Rimetti in flotta</button></div>`
       : `<div class="det-rm"><button class="btn btn-xs btn-ko" id="bt-escl" type="button">Togli dalla flotta</button></div>
-         <div class="det-ed" id="escl-box" hidden><div class="sub"><b>${esc(sigla)}</b> non comparirà più in flotta, Oggi, Scadenze e PPL, nemmeno alle prossime giornaliere. Potrai rimetterlo da «Tolti dalla flotta».</div>
+         <div class="det-ed" id="escl-box" hidden><div class="sub">${a._man ? `<b>${esc(sigla)}</b> verrà tolto dalla flotta (aggiunto a mano).` : `<b>${esc(sigla)}</b> non comparirà più in flotta, Oggi, Scadenze e PPL, nemmeno alle prossime giornaliere. Potrai rimetterlo da «Tolti dalla flotta».`}</div>
          <div class="det-act"><button class="btn btn-ko" id="escl-ok" type="button">Conferma, togli ${esc(sigla)}</button><button class="btn" id="escl-an" type="button">Annulla</button></div></div>`}</div>`;
   let ed = -1; // nota in modifica
   const segnaEd = (idx) => d.querySelectorAll(".note").forEach((el, k) => el.classList.toggle("on", k === idx));
@@ -1268,7 +1319,8 @@ function dettaglio(sigla) {
     salva(sigla, "note", (arr = []) => iEd < 0 ? [...arr, notaPpl({ d: gg, t }, on)] : arr.map((n, i) => i === iEd ? notaPpl({ d: n.d, t }, on) : n));
   };
   $("#cl").onclick = () => d.close();
-  d.querySelector("details").ontoggle = (e) => S.info = e.target.open;
+  const det = d.querySelector("details");
+  if (det) det.ontoggle = (e) => S.info = e.target.open;
   if ($("#bt-av")) $("#bt-av").onclick = () => { $("#av-box").hidden = !$("#av-box").hidden; if ($("#ed-st")) $("#ed-st").hidden = true; if (!$("#av-box").hidden) { $("#av-box").scrollIntoView({ block: "nearest" }); $("#av-t").focus(); } };
   if ($("#av-an")) $("#av-an").onclick = () => { $("#av-box").hidden = true; $("#av-t").value = ""; };
   d.querySelectorAll("[data-av-q]").forEach((b) => b.onclick = () => salvaAv(b.dataset.avQ, true));
@@ -1359,14 +1411,19 @@ const ei = (s) => "EI-" + s;
 const capImg = (t) => "img/" + (t === "UH-169B" ? "uh169b" : "uh169d") + ".webp";
 const capOreTxt = (m) => `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 const capNormSigla = (v) => String(v || "").toUpperCase().replace(/[-\s]+/g, "").replace(/^EI/, "");
-function capDefault() { // UH-169 vivi della giornaliera, B prima di D
+function capDefault() { // UH-169 attivi (giornaliera + aggiunti, esclusi tolti e alienazione), B prima di D
   if (!S.g) return [];
   return ["UH-169B", "UH-169D"].flatMap((t) => {
     const l = S.g.linee.find((x) => x.tipo === t);
-    return l ? l.aerei.filter(vive).map((a) => ({ s: a.sigla, t })) : [];
+    return l ? attivi(l).filter(vive).map((a) => ({ s: a.sigla, t })) : [];
   });
 }
-const capMacchine = () => Array.isArray(S.capolinea.macchine) ? S.capolinea.macchine : capDefault();
+function capMacchine() { // base CAAE meno tolti dal capolinea, più eventuali extra aggiunti dal capolinea: i nuovi UH-169 entrano sempre in automatico
+  const base = capDefault(), tolti = new Set(S.capolinea.tolti || []);
+  const vis = base.filter((x) => !tolti.has(x.s)), inVis = new Set(vis.map((x) => x.s));
+  const extra = (S.capolinea.extra || []).filter((x) => !inVis.has(x.s) && !tolti.has(x.s));
+  return [...vis, ...extra];
+}
 function capStato(s) {
   const [, a] = S.g ? aereo(s) : [null, null];
   if (a) { const x = eff(a); return { ok: x.c === "eff", m: x.m || "" }; }
@@ -1541,8 +1598,9 @@ function capModale(m) {
   wM.pos(mm);
 }
 function capElenco() {
-  const d = $("#dlg"), lista = capMacchine(), inEl = new Set(lista.map((x) => x.s));
-  const manc = capDefault().filter((x) => !inEl.has(x.s));
+  const d = $("#dlg"), base = capDefault(), baseSet = new Set(base.map((x) => x.s));
+  const lista = capMacchine(), inEl = new Set(lista.map((x) => x.s));
+  const manc = base.filter((x) => !inEl.has(x.s));
   d.innerHTML = `<div class="dh"><div class="t"><b>Elicotteri in elenco</b></div><button class="btn" id="cap-el-cl" type="button">Chiudi</button></div>
     <div class="db" id="cap-el-box">
       <section class="cap-sec"><h2>In elenco (${lista.length})</h2>
@@ -1567,22 +1625,20 @@ function capElenco() {
     </div>`;
   $("#cap-el-cl").onclick = () => d.close();
   d.querySelectorAll("[data-rm]").forEach((b) => b.onclick = async () => {
-    const idx = +b.dataset.rm, item = lista[idx], nuova = lista.filter((_, k) => k !== idx);
-    await aggiorna("capolinea", "macchine", () => nuova);
+    const item = lista[+b.dataset.rm], inB = baseSet.has(item.s), inEx = (S.capolinea.extra || []).some((x) => x.s === item.s);
+    if (inB) await aggiorna("capolinea", "tolti", (arr = []) => arr.includes(item.s) ? arr : [...arr, item.s]);
+    if (inEx) await aggiorna("capolinea", "extra", (arr = []) => arr.filter((x) => x.s !== item.s));
     render(); capElenco();
     toast(`${ei(item.s)} tolto dall'elenco`, async () => {
-      await aggiorna("capolinea", "macchine", (cur) => {
-        const arr = [...(Array.isArray(cur) ? cur : capDefault())];
-        if (!arr.some((x) => x.s === item.s)) arr.splice(Math.min(idx, arr.length), 0, item);
-        return arr;
-      });
+      if (inB) await aggiorna("capolinea", "tolti", (arr = []) => arr.filter((s) => s !== item.s));
+      if (inEx) await aggiorna("capolinea", "extra", (arr = []) => arr.some((x) => x.s === item.s) ? arr : [...arr, item]);
       render(); if ($("#dlg").open && $("#cap-el-box")) capElenco();
       toast(`${ei(item.s)} rimesso in elenco`);
     });
   });
   d.querySelectorAll("[data-rim]").forEach((b) => b.onclick = async () => {
-    const x = manc[+b.dataset.rim], nuova = [...lista, x];
-    await aggiorna("capolinea", "macchine", () => nuova);
+    const x = manc[+b.dataset.rim];
+    await aggiorna("capolinea", "tolti", (arr = []) => arr.filter((s) => s !== x.s));
     render(); capElenco(); toast(`${ei(x.s)} aggiunto`);
   });
   let tipoSel = "UH-169B", tipoMan = false;
@@ -1601,8 +1657,11 @@ function capElenco() {
     if (!sig) { err.textContent = "Scrivi la sigla dell'elicottero (es. 117)."; err.hidden = false; inp.focus(); return; }
     if (lista.some((x) => x.s === sig)) { err.textContent = `${ei(sig)} è già in elenco.`; err.hidden = false; inp.focus(); return; }
     err.hidden = true;
-    const nuova = [...lista, { s: sig, t: tipoSel }];
-    await aggiorna("capolinea", "macchine", () => nuova);
+    if (baseSet.has(sig)) await aggiorna("capolinea", "tolti", (arr = []) => arr.filter((s) => s !== sig));
+    else {
+      if ((S.capolinea.tolti || []).includes(sig)) await aggiorna("capolinea", "tolti", (arr = []) => arr.filter((s) => s !== sig));
+      await aggiorna("capolinea", "extra", (arr = []) => arr.some((x) => x.s === sig) ? arr : [...arr, { s: sig, t: tipoSel }]);
+    }
     render(); capElenco(); toast(`${ei(sig)} aggiunto`);
   };
   if (!d.open) d.showModal();
@@ -1621,7 +1680,7 @@ async function avvia() {
   if (!S.g && caricaCache()) render();
   if (!PAT) try { PAT = await sblocca(frase); risolviPat(); if (k) ls("sf_frase", frase); } catch (_) {
     ls("sf_frase", ""); ls("sf_cache", "");
-    S.g = null; S.note = {}; S.stati = {}; S.avarie = {}; S.ppl = {}; S.vol = {}; S.capolinea = {}; S.esclusi = {};
+    S.g = null; S.note = {}; S.stati = {}; S.avarie = {}; S.ppl = {}; S.vol = {}; S.capolinea = {}; S.esclusi = {}; S.aggiunti = {};
     patPronto = new Promise((r) => { risolviPat = r; }); coda = patPronto; inCoda = 0; codaFile = {}; aggCodaUi();
     if ($("#dlg").open) $("#dlg").close();
     return vistaFrase("Frase errata");
